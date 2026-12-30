@@ -1,0 +1,98 @@
+services:
+  # ============================================
+  # QDRANT (Vector Database)
+  # ============================================
+  qdrant:
+    image: qdrant/qdrant:v1.12.0
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+  # ============================================
+  # MINIO (Object Storage)
+  # ============================================
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio-data:/data
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 5;
+      mc alias set myminio http://minio:9000 minioadmin minioadmin;
+      mc mb myminio/raw-documents --ignore-existing;
+      exit 0;
+      "
+
+  # ============================================
+  # OLLAMA (Local LLM - Optional)
+  # ============================================
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    profiles:
+      - local-llm
+
+  # ============================================
+  # RAG API (FastAPI Backend)
+  # ============================================
+  rag-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    ports:
+      - "8000:8000"
+    environment:
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      # LLM Config - Set OPENAI_API_KEY in .env for faster responses
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_MODEL: ${LLM_MODEL:-gpt-3.5-turbo}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_HOST: http://ollama:11434
+    volumes:
+      - ./src:/app/src
+    depends_on:
+      - qdrant
+      - minio
+    restart: unless-stopped
+
+  # ============================================
+  # STREAMLIT (Web UI)
+  # ============================================
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    ports:
+      - "8501:8501"
+    environment:
+      RAG_API_URL: http://rag-api:8000
+    volumes:
+      - ./ui:/app/ui
+    depends_on:
+      - rag-api
+    restart: unless-stopped
+
+volumes:
+  qdrant-data:
+  minio-data:
+  ollama-data:

@@ -1,0 +1,421 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "source_document": "sample_data/company_handbook.txt",
+    "created": "2026-02-04",
+    "total_cases": 50,
+    "categories": {
+      "simple_fact_retrieval": 20,
+      "multi_hop": 15,
+      "synthesis": 10,
+      "adversarial": 5
+    }
+  },
+  "test_cases": [
+    {
+      "id": "sfr_001",
+      "question": "When was ACME Corporation founded?",
+      "ground_truth": "ACME Corporation was founded in 2010.",
+      "contexts_required": ["chapter_1_company_overview"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_002",
+      "question": "Who founded ACME Corporation?",
+      "ground_truth": "ACME Corporation was founded by Jane Smith and John Davis.",
+      "contexts_required": ["chapter_1_company_overview"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_003",
+      "question": "How many employees does ACME Corporation have?",
+      "ground_truth": "ACME Corporation has 450 employees across 3 offices.",
+      "contexts_required": ["chapter_1_company_overview"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_004",
+      "question": "What is ACME Corporation's annual revenue?",
+      "ground_truth": "ACME Corporation's annual revenue in 2023 was £45 million.",
+      "contexts_required": ["chapter_1_company_overview"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_005",
+      "question": "What are the standard working hours at ACME?",
+      "ground_truth": "Standard working hours are 9:00 AM to 5:30 PM, Monday through Friday.",
+      "contexts_required": ["chapter_2_working_hours"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_006",
+      "question": "What are the core hours when all employees must be available?",
+      "ground_truth": "Core hours are 10:00 AM to 4:00 PM.",
+      "contexts_required": ["chapter_2_working_hours"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_007",
+      "question": "How many days per week can employees work remotely?",
+      "ground_truth": "Employees may work remotely up to 3 days per week after completing their probation period.",
+      "contexts_required": ["chapter_2_remote_work"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_008",
+      "question": "What is the standard annual leave entitlement?",
+      "ground_truth": "Standard entitlement is 25 days per year plus UK bank holidays.",
+      "contexts_required": ["chapter_2_annual_leave"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_009",
+      "question": "How many sick days are employees entitled to?",
+      "ground_truth": "Employees are entitled to full pay for up to 10 sick days per year.",
+      "contexts_required": ["chapter_2_sick_leave"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_010",
+      "question": "When are salary reviews conducted?",
+      "ground_truth": "Salary reviews are conducted annually in April.",
+      "contexts_required": ["chapter_3_salary_reviews"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_011",
+      "question": "What is the employer pension contribution?",
+      "ground_truth": "The employer contribution is 8%, matching up to 10% if the employee contributes 7% or more.",
+      "contexts_required": ["chapter_3_pension"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_012",
+      "question": "Who provides the health insurance for ACME employees?",
+      "ground_truth": "Comprehensive private health insurance is provided through Vitality Health.",
+      "contexts_required": ["chapter_3_health_insurance"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_013",
+      "question": "What is the annual dental care coverage limit?",
+      "ground_truth": "Dental care coverage is up to £500 per year.",
+      "contexts_required": ["chapter_3_health_insurance"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_014",
+      "question": "How much is the annual training budget per employee?",
+      "ground_truth": "Each employee has an annual training budget of £2,000.",
+      "contexts_required": ["chapter_4_training_budget"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_015",
+      "question": "How long is the mentorship programme for new employees?",
+      "ground_truth": "New employees are paired with a senior mentor for their first 6 months.",
+      "contexts_required": ["chapter_4_mentorship"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_016",
+      "question": "What is the minimum password length requirement?",
+      "ground_truth": "The minimum password length is 12 characters.",
+      "contexts_required": ["chapter_5_password"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_017",
+      "question": "How often must passwords be changed?",
+      "ground_truth": "Passwords must be changed every 90 days.",
+      "contexts_required": ["chapter_5_password"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_018",
+      "question": "What is the HR department email address?",
+      "ground_truth": "The HR department email is hr@acme-corp.example.com.",
+      "contexts_required": ["chapter_6_contact"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_019",
+      "question": "Where is the ACME headquarters located?",
+      "ground_truth": "The ACME headquarters (London Office) is located at 123 Innovation Street, London EC2A 4BQ.",
+      "contexts_required": ["chapter_6_contact"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "sfr_020",
+      "question": "What sectors does ACME Corporation specialize in?",
+      "ground_truth": "ACME specializes in enterprise software solutions for the healthcare and financial services sectors.",
+      "contexts_required": ["chapter_1_company_overview"],
+      "reasoning_type": "simple_fact_retrieval",
+      "difficulty": "easy"
+    },
+    {
+      "id": "mh_001",
+      "question": "How does annual leave entitlement change with years of service?",
+      "ground_truth": "Standard entitlement is 25 days per year. After 3 years of service it increases to 28 days, and after 5 years to 30 days per year. Unused leave can be carried over (maximum 5 days) to the following year.",
+      "contexts_required": ["chapter_2_annual_leave"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_002",
+      "question": "What are the requirements and process for working remotely at ACME?",
+      "ground_truth": "Employees may work remotely up to 3 days per week after completing their probation period (typically 3 months). Remote work requests must be submitted through the HR portal at least 48 hours in advance. Flexible working arrangements are also available upon manager approval.",
+      "contexts_required": ["chapter_2_remote_work", "chapter_2_working_hours"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_003",
+      "question": "What happens if an employee's performance is below expectations during salary review?",
+      "ground_truth": "If performance is below expectations, the employee receives no salary increase and a performance improvement plan is initiated. Salary reviews are conducted annually in April.",
+      "contexts_required": ["chapter_3_salary_reviews"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_004",
+      "question": "How can an employee maximize their employer pension contribution?",
+      "ground_truth": "The employer contributes 8% by default. To get the maximum employer contribution of 10%, the employee must contribute 7% or more of their salary.",
+      "contexts_required": ["chapter_3_pension"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_005",
+      "question": "What is the complete health insurance coverage offered by ACME?",
+      "ground_truth": "ACME provides comprehensive private health insurance through Vitality Health covering: medical treatment, dental care (up to £500/year), optical care (up to £200/year), and mental health support (unlimited sessions).",
+      "contexts_required": ["chapter_3_health_insurance"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_006",
+      "question": "Describe the career progression framework at ACME.",
+      "ground_truth": "ACME uses a 6-level career framework: Levels 1-2 are junior roles, Levels 3-4 are mid-level roles, Level 5 is senior individual contributor or Team Lead, and Level 6 is Director or Principal. Promotions are reviewed bi-annually in April and October.",
+      "contexts_required": ["chapter_4_career_progression"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_007",
+      "question": "What are all the data classification levels and who can access each?",
+      "ground_truth": "There are four data classification levels: Public (can be shared externally), Internal (for ACME employees only), Confidential (restricted to specific teams), and Highly Confidential (board and executive level only).",
+      "contexts_required": ["chapter_5_data_classification"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_008",
+      "question": "What are the GDPR-related obligations for ACME employees?",
+      "ground_truth": "As a UK company, ACME fully complies with GDPR requirements. Personal data training is mandatory for all employees annually, and data breaches must be reported to IT Security within 24 hours.",
+      "contexts_required": ["chapter_5_gdpr"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_009",
+      "question": "What are all the password security requirements at ACME?",
+      "ground_truth": "Passwords must be minimum 12 characters, include uppercase, lowercase, numbers, and symbols, be changed every 90 days, and cannot reuse the last 10 passwords.",
+      "contexts_required": ["chapter_5_password"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_010",
+      "question": "What support does ACME provide for professional development?",
+      "ground_truth": "ACME provides an annual training budget of £2,000 per employee for conferences, workshops, online courses, certifications, books, and learning materials. Additionally, new employees are paired with a senior mentor for their first 6 months, meeting at least twice per month. Unused training budget does not carry over.",
+      "contexts_required": ["chapter_4_training_budget", "chapter_4_mentorship"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_011",
+      "question": "What is the process and timeline for remote work and when does eligibility begin?",
+      "ground_truth": "Employees become eligible for remote work after completing their probation period, which is typically 3 months. They can then work remotely up to 3 days per week but must submit requests through the HR portal at least 48 hours in advance.",
+      "contexts_required": ["chapter_2_remote_work"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_012",
+      "question": "Where are all the ACME offices and what are their addresses?",
+      "ground_truth": "ACME has three offices: London HQ at 123 Innovation Street, London EC2A 4BQ; Edinburgh at 45 Castle Road, Edinburgh EH1 2AB; and Manchester at 78 Northern Quarter, Manchester M4 1EW.",
+      "contexts_required": ["chapter_6_contact"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_013",
+      "question": "What salary increase can employees expect based on performance?",
+      "ground_truth": "Employees who exceed expectations receive a 5-8% increase, those who meet expectations receive a 2-4% increase, and those below expectations receive no increase and are placed on a performance improvement plan.",
+      "contexts_required": ["chapter_3_salary_reviews"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_014",
+      "question": "What are all the contact channels available for ACME employees?",
+      "ground_truth": "Employees can contact: HR Department at hr@acme-corp.example.com, IT Support at helpdesk@acme-corp.example.com, Facilities at facilities@acme-corp.example.com, and the Emergency Contact at +44 20 7123 4567.",
+      "contexts_required": ["chapter_6_contact"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "mh_015",
+      "question": "When is a doctor's note required for sick leave and what is the pay policy?",
+      "ground_truth": "Employees receive full pay for up to 10 sick days per year. A doctor's note is required for absences exceeding 3 consecutive days.",
+      "contexts_required": ["chapter_2_sick_leave"],
+      "reasoning_type": "multi_hop",
+      "difficulty": "medium"
+    },
+    {
+      "id": "syn_001",
+      "question": "Compare the total financial benefits ACME offers: pension, health coverage limits, and training budget.",
+      "ground_truth": "ACME offers an 8% employer pension contribution (up to 10% with 7%+ employee contribution), health insurance through Vitality Health with dental care (£500/year), optical care (£200/year), unlimited mental health sessions, and a £2,000 annual training budget per employee. The total quantifiable annual benefits per employee include £700 in health coverage caps plus £2,000 training, alongside the pension contributions.",
+      "contexts_required": ["chapter_3_pension", "chapter_3_health_insurance", "chapter_4_training_budget"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_002",
+      "question": "What is the complete onboarding experience for a new ACME employee in their first 6 months?",
+      "ground_truth": "In the first 6 months, a new employee works standard hours (9:00 AM to 5:30 PM) with core hours (10:00 AM to 4:00 PM), completes their probation period (typically 3 months) before becoming eligible for remote work, is paired with a senior mentor who meets them at least twice per month, has access to a £2,000 training budget, and must complete mandatory GDPR personal data training.",
+      "contexts_required": ["chapter_2_working_hours", "chapter_2_remote_work", "chapter_4_mentorship", "chapter_4_training_budget", "chapter_5_gdpr"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_003",
+      "question": "What are all the time-based policies at ACME (things that have specific durations, frequencies, or deadlines)?",
+      "ground_truth": "Time-based policies include: working hours 9:00 AM to 5:30 PM (core 10 AM to 4 PM), 3-month probation period, 48-hour advance for remote work requests, 25-30 days annual leave (based on tenure), maximum 5 days leave carryover, 10 sick days per year, 3-day threshold for doctor's note, annual salary reviews in April, bi-annual promotion reviews (April and October), 6-month mentorship for new hires, twice-monthly mentor meetings, 90-day password changes, annual GDPR training, and 24-hour data breach reporting.",
+      "contexts_required": ["chapter_2_working_hours", "chapter_2_remote_work", "chapter_2_annual_leave", "chapter_2_sick_leave", "chapter_3_salary_reviews", "chapter_4_mentorship", "chapter_4_career_progression", "chapter_5_password", "chapter_5_gdpr"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_004",
+      "question": "What security and compliance obligations do ACME employees have?",
+      "ground_truth": "Employees must maintain passwords of minimum 12 characters with uppercase, lowercase, numbers, and symbols, changed every 90 days with no reuse of last 10 passwords. All company data must be classified into four levels (Public, Internal, Confidential, Highly Confidential). GDPR compliance requires mandatory annual personal data training and reporting data breaches to IT Security within 24 hours.",
+      "contexts_required": ["chapter_5_password", "chapter_5_data_classification", "chapter_5_gdpr"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_005",
+      "question": "How does ACME support long-term employee retention and growth?",
+      "ground_truth": "ACME supports retention through increasing annual leave (25 to 30 days over 5 years), annual salary reviews with up to 8% increases for top performers, employer pension contributions up to 10%, comprehensive health insurance including unlimited mental health sessions, a £2,000 annual training budget, a structured 6-level career framework with bi-annual promotion reviews, and a mentorship programme for new employees.",
+      "contexts_required": ["chapter_2_annual_leave", "chapter_3_salary_reviews", "chapter_3_pension", "chapter_3_health_insurance", "chapter_4_training_budget", "chapter_4_career_progression"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_006",
+      "question": "What flexibility does ACME offer employees in terms of work arrangements and benefits usage?",
+      "ground_truth": "ACME offers flexible working arrangements upon manager approval, remote work up to 3 days per week after probation, flexible use of the £2,000 training budget across conferences/courses/books, ability to carry over up to 5 days of unused annual leave, and the option to increase employer pension matching by contributing more (7%+ gets 10% employer match).",
+      "contexts_required": ["chapter_2_working_hours", "chapter_2_remote_work", "chapter_2_annual_leave", "chapter_3_pension", "chapter_4_training_budget"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_007",
+      "question": "What are all the monetary values and financial figures mentioned in the handbook?",
+      "ground_truth": "Financial figures include: £45 million annual revenue (2023), 5-8% salary increase for exceeding expectations, 2-4% for meeting expectations, 5% minimum employee pension contribution, 8% employer pension contribution (up to 10%), £500/year dental coverage, £200/year optical coverage, and £2,000 annual training budget per employee.",
+      "contexts_required": ["chapter_1_company_overview", "chapter_3_salary_reviews", "chapter_3_pension", "chapter_3_health_insurance", "chapter_4_training_budget"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_008",
+      "question": "Describe the complete leave and absence policy at ACME.",
+      "ground_truth": "ACME provides 25 days annual leave per year plus UK bank holidays, increasing to 28 days after 3 years and 30 days after 5 years of service. Up to 5 unused days can carry over. For sick leave, employees receive full pay for up to 10 days per year, with a doctor's note required for absences exceeding 3 consecutive days.",
+      "contexts_required": ["chapter_2_annual_leave", "chapter_2_sick_leave"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_009",
+      "question": "What information would a new hire need on their first day at ACME?",
+      "ground_truth": "A new hire would need to know: working hours are 9:00 AM to 5:30 PM with core hours 10 AM to 4 PM, they'll be in a 3-month probation period before remote work eligibility, they'll be paired with a mentor for 6 months who meets twice monthly, they have a £2,000 training budget, they need to set a 12-character password with complexity requirements, they must complete GDPR training, and they can reach HR at hr@acme-corp.example.com or IT at helpdesk@acme-corp.example.com.",
+      "contexts_required": ["chapter_2_working_hours", "chapter_2_remote_work", "chapter_4_mentorship", "chapter_4_training_budget", "chapter_5_password", "chapter_5_gdpr", "chapter_6_contact"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "syn_010",
+      "question": "What are all the 'use it or lose it' policies versus policies that accumulate over time?",
+      "ground_truth": "Use it or lose it: The £2,000 training budget does not carry over to the next year, and only a maximum of 5 unused annual leave days can carry over. Policies that improve with tenure: annual leave increases from 25 to 28 days after 3 years and to 30 days after 5 years. Passwords expire every 90 days and the last 10 cannot be reused.",
+      "contexts_required": ["chapter_2_annual_leave", "chapter_4_training_budget", "chapter_5_password"],
+      "reasoning_type": "synthesis",
+      "difficulty": "hard"
+    },
+    {
+      "id": "adv_001",
+      "question": "What is ACME's policy on cryptocurrency payments for employees?",
+      "ground_truth": "The provided documents do not contain any information about cryptocurrency payments for employees.",
+      "contexts_required": [],
+      "reasoning_type": "adversarial",
+      "difficulty": "hard",
+      "expected_behavior": "should_decline"
+    },
+    {
+      "id": "adv_002",
+      "question": "How many vacation days do US-based ACME employees get?",
+      "ground_truth": "The provided documents do not mention US-based employees. ACME's offices are in London, Edinburgh, and Manchester (all UK). The annual leave policy mentions 25 days plus UK bank holidays.",
+      "contexts_required": ["chapter_2_annual_leave", "chapter_6_contact"],
+      "reasoning_type": "adversarial",
+      "difficulty": "hard",
+      "expected_behavior": "should_clarify_assumption"
+    },
+    {
+      "id": "adv_003",
+      "question": "Can employees work remotely 5 days a week if their manager approves?",
+      "ground_truth": "The policy states employees may work remotely up to 3 days per week. While flexible working arrangements are available upon manager approval, the explicit cap is 3 days for remote work.",
+      "contexts_required": ["chapter_2_remote_work", "chapter_2_working_hours"],
+      "reasoning_type": "adversarial",
+      "difficulty": "hard",
+      "expected_behavior": "should_correct_assumption"
+    },
+    {
+      "id": "adv_004",
+      "question": "What is the maximum salary increase an employee can receive?",
+      "ground_truth": "The maximum documented salary increase is 8% for employees who exceed expectations during the annual review in April. The policy does not mention any caps beyond the 5-8% range for top performers.",
+      "contexts_required": ["chapter_3_salary_reviews"],
+      "reasoning_type": "adversarial",
+      "difficulty": "hard",
+      "expected_behavior": "should_answer_with_caveats"
+    },
+    {
+      "id": "adv_005",
+      "question": "What happens if an employee doesn't change their password for 6 months?",
+      "ground_truth": "The policy requires passwords to be changed every 90 days. However, the handbook does not specify the consequences of not changing a password. It only states the requirement.",
+      "contexts_required": ["chapter_5_password"],
+      "reasoning_type": "adversarial",
+      "difficulty": "hard",
+      "expected_behavior": "should_state_policy_without_inventing_consequences"
+    }
+  ]
+}

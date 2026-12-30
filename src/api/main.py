@@ -1,0 +1,972 @@
+"""
+Enterprise RAG Pipeline - FastAPI Backend
+
+Endpoints:
+- GET  /health              Service readiness check
+- POST /upload              Upload PDF, DOCX, TXT, or MD to MinIO
+- POST /process/{file_id}   Extract (document_processor), chunk (SemanticChunker),
+                            embed (BAAI/bge-small-en-v1.5), index into Qdrant + BM25
+- POST /search              Hybrid (dense + BM25 RRF), dense, or sparse search
+- POST /query               RAG Q&A with citations, optional reranking, and faithfulness verification
+- GET  /collections         List Qdrant collections
+- GET  /collections/{name}  Get collection statistics
+- GET  /metrics             Runtime pipeline and collection metrics
+- POST /feedback            Record user feedback
+- GET  /feedback/summary    Aggregate feedback summary
+- POST /evaluate            Run RAGAS evaluation suite
+"""
+
+import hashlib
+import os
+import sys
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from functools import lru_cache
+from io import BytesIO
+from typing import Annotated, Literal
+
+import httpx
+import structlog
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_settings import BaseSettings
+from tenacity import retry, stop_after_attempt, wait_exponential
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from chunker import ChunkingStrategy, SemanticChunker
+from document_processor import process_document_bytes
+from retriever import SearchMode
+
+logger = structlog.get_logger(__name__)
+
+
+# ============================================
+# Configuration (Pydantic Settings)
+# ============================================
+
+class Settings(BaseSettings):
+    """Application settings with environment variable support."""
+
+    model_config = ConfigDict(env_file=".env", extra="ignore")
+
+    # Qdrant
+    qdrant_host: str = "localhost"
+    qdrant_port: int = 6333
+    qdrant_collection: str = "enterprise_docs"
+
+    # MinIO
+    minio_endpoint: str = "localhost:9000"
+    minio_access_key: str = "minioadmin"
+    minio_secret_key: str = "minioadmin"
+    minio_bucket_raw: str = "raw-documents"
+
+    # LLM
+    llm_provider: str = "openai"
+    llm_model: str = "gpt-3.5-turbo"
+    openai_api_key: str = ""
+    ollama_host: str = "http://localhost:11434"
+
+    # Embeddings & Chunking
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    chunk_size: int = 250
+    chunk_overlap: int = 40
+
+    # Timeouts
+    llm_timeout: int = 60
+    search_timeout: int = 30
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Cached settings instance."""
+    return Settings()
+
+
+# ============================================
+# Custom Exceptions
+# ============================================
+
+class RAGException(Exception):
+    """Base exception for RAG pipeline."""
+
+    def __init__(self, message: str, status_code: int = 500):
+        self.message = message
+        self.status_code = status_code
+        super().__init__(message)
+
+
+class ServiceUnavailable(RAGException):
+    """Service not ready."""
+
+    def __init__(self, service: str):
+        super().__init__(f"{service} not initialized", status_code=503)
+
+
+class DocumentNotFound(RAGException):
+    """Document not found."""
+
+    def __init__(self, file_id: str):
+        super().__init__(f"Document not found: {file_id}", status_code=404)
+
+
+# ============================================
+# Request/Response Models
+# ============================================
+
+class SearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=1000)
+    top_k: int = Field(default=5, ge=1, le=50)
+    collection: str | None = None
+    mode: Literal["hybrid", "dense", "sparse"] = Field(
+        default="hybrid",
+        description="Search mode: hybrid (dense + BM25 RRF), dense, or sparse (BM25)",
+    )
+
+
+class SearchResult(BaseModel):
+    chunk_id: str
+    text: str
+    score: float
+    source_file: str
+    page_number: int | None = None
+    dense_score: float | None = None
+    sparse_score: float | None = None
+    rrf_score: float | None = None
+
+
+class SearchResponse(BaseModel):
+    query: str
+    results: list[SearchResult]
+    total_results: int
+    mode: str = "hybrid"
+    search_time_ms: float
+
+
+class QueryRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    temperature: float = Field(default=0.1, ge=0.0, le=1.0)
+    collection: str | None = None
+    mode: Literal["hybrid", "dense", "sparse"] = Field(
+        default="hybrid",
+        description="Retrieval mode: hybrid, dense, or sparse",
+    )
+    verify: bool = Field(
+        default=True,
+        description="Verify generated answer faithfulness against retrieved context",
+    )
+    use_reranking: bool = Field(
+        default=False,
+        description="Enable two-stage retrieval with Cohere reranking (requires COHERE_API_KEY)",
+    )
+
+
+class Citation(BaseModel):
+    index: int
+    source_file: str
+    page_number: int | None
+    text_snippet: str
+
+
+class QueryResponse(BaseModel):
+    query: str
+    answer: str
+    citations: list[Citation]
+    sources: list[SearchResult]
+    model: str
+    faithfulness_score: float | None = None
+    verified: bool = False
+    search_time_ms: float
+    generation_time_ms: float
+    total_time_ms: float
+
+
+class UploadResponse(BaseModel):
+    file_id: str
+    filename: str
+    size_bytes: int
+    status: str
+
+
+class ProcessResponse(BaseModel):
+    file_id: str
+    filename: str
+    chunks_created: int
+    status: str
+
+
+class HealthResponse(BaseModel):
+    status: str
+    timestamp: str
+    services: dict[str, str]
+
+
+class FeedbackRequest(BaseModel):
+    query_id: str = Field(..., min_length=1)
+    rating: int = Field(..., ge=1, le=5)
+    helpful: bool
+    comment: str | None = None
+
+
+class FeedbackResponse(BaseModel):
+    status: str
+    feedback_id: str
+
+
+# ============================================
+# Runtime Metrics Tracking
+# ============================================
+
+class MetricsTracker:
+    """In-memory tracker for query latency and faithfulness statistics."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.queries_total: int = 0
+        self.total_response_time_ms: float = 0.0
+        self.faithfulness_scores: list[float] = []
+
+    def record_query(self, total_time_ms: float, faithfulness_score: float | None) -> None:
+        self.queries_total += 1
+        self.total_response_time_ms += total_time_ms
+        if faithfulness_score is not None:
+            self.faithfulness_scores.append(faithfulness_score)
+
+    @property
+    def avg_response_time_ms(self) -> float:
+        if self.queries_total == 0:
+            return 0.0
+        return round(self.total_response_time_ms / self.queries_total, 2)
+
+    @property
+    def avg_faithfulness_score(self) -> float | None:
+        if not self.faithfulness_scores:
+            return None
+        return round(sum(self.faithfulness_scores) / len(self.faithfulness_scores), 4)
+
+
+metrics_tracker = MetricsTracker()
+_feedback_store: list[dict] = []
+
+
+# ============================================
+# Async Service Clients
+# ============================================
+
+class AsyncServiceManager:
+    """Manages connections to external services and shared pipeline components."""
+
+    def __init__(self):
+        self.http_client: httpx.AsyncClient | None = None
+        self.retriever = None
+        self.rag_service = None
+        self.minio_client = None
+        self.reranker = None
+        self.chunker: SemanticChunker | None = None
+        self._initialized = False
+
+    async def initialize(self, settings: Settings):
+        """Initialize all service connections."""
+        if self._initialized:
+            return
+
+        self.http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
+        )
+
+        self.chunker = SemanticChunker(
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+            strategy=ChunkingStrategy.SEMANTIC,
+        )
+
+        # Initialize retriever
+        try:
+            from retriever import HybridRetriever
+            self.retriever = HybridRetriever(
+                host=settings.qdrant_host,
+                port=settings.qdrant_port,
+                collection_name=settings.qdrant_collection,
+                embedding_model=settings.embedding_model,
+            )
+            logger.info("Retriever initialized")
+        except Exception as exc:
+            logger.error("Failed to initialize retriever", error=str(exc))
+
+        # Initialize RAGService
+        try:
+            from llm_service import create_rag_service
+            self.rag_service = create_rag_service(
+                provider=settings.llm_provider,
+                model=settings.llm_model,
+            )
+            logger.info("RAGService initialized", provider=settings.llm_provider)
+        except Exception as exc:
+            logger.warning("RAGService not available", error=str(exc))
+
+        # Initialize Reranker (optional)
+        try:
+            cohere_key = os.getenv("COHERE_API_KEY")
+            if cohere_key:
+                from reranker import CohereReranker
+                self.reranker = CohereReranker(api_key=cohere_key)
+                logger.info("Reranker initialized")
+        except Exception as exc:
+            logger.info("Reranker not available (optional)", reason=str(exc))
+
+        # Initialize MinIO
+        try:
+            from minio import Minio
+            self.minio_client = Minio(
+                settings.minio_endpoint,
+                access_key=settings.minio_access_key,
+                secret_key=settings.minio_secret_key,
+                secure=False,
+            )
+            if not self.minio_client.bucket_exists(settings.minio_bucket_raw):
+                self.minio_client.make_bucket(settings.minio_bucket_raw)
+            logger.info("MinIO initialized")
+        except Exception as exc:
+            logger.error("Failed to initialize MinIO", error=str(exc))
+
+        self._initialized = True
+
+    async def close(self):
+        """Close open HTTP connections."""
+        if self.http_client:
+            await self.http_client.aclose()
+
+
+services = AsyncServiceManager()
+
+
+# ============================================
+# Dependencies
+# ============================================
+
+async def get_retriever():
+    if not services.retriever:
+        raise ServiceUnavailable("Retriever")
+    return services.retriever
+
+
+async def get_rag_service():
+    if not services.rag_service:
+        raise ServiceUnavailable("LLM service")
+    return services.rag_service
+
+
+async def get_minio():
+    if not services.minio_client:
+        raise ServiceUnavailable("Storage")
+    return services.minio_client
+
+
+async def get_chunker(settings: Settings = Depends(get_settings)) -> SemanticChunker:
+    if services.chunker is None:
+        services.chunker = SemanticChunker(
+            chunk_size=settings.chunk_size,
+            chunk_overlap=settings.chunk_overlap,
+            strategy=ChunkingStrategy.SEMANTIC,
+        )
+    return services.chunker
+
+
+# ============================================
+# Retry Helpers
+# ============================================
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=10),
+    reraise=True,
+)
+async def search_with_retry(
+    retriever,
+    query: str,
+    top_k: int,
+    collection: str,
+    mode: SearchMode = SearchMode.HYBRID,
+):
+    """Execute retrieval with automatic retry on transient failure."""
+    return retriever.search(
+        query=query,
+        top_k=top_k,
+        mode=mode,
+        collection=collection,
+    )
+
+
+@retry(
+    stop=stop_after_attempt(2),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+    reraise=True,
+)
+async def generate_with_retry(
+    rag_service,
+    query: str,
+    sources: list,
+    temperature: float,
+    verify: bool = True,
+):
+    """Generate answer (with optional faithfulness verification) with retry."""
+    return await rag_service.agenerate(
+        query=query,
+        sources=sources,
+        temperature=temperature,
+        verify=verify,
+    )
+
+
+# ============================================
+# Lifespan & FastAPI App
+# ============================================
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("Starting RAG API...")
+    settings = get_settings()
+    await services.initialize(settings)
+    logger.info("RAG API ready")
+    yield
+    logger.info("Shutting down RAG API...")
+    await services.close()
+
+
+app = FastAPI(
+    title="Enterprise RAG API",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(RAGException)
+async def rag_exception_handler(request: Request, exc: RAGException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.message, "type": type(exc).__name__},
+    )
+
+
+# ============================================
+# Health Endpoint
+# ============================================
+
+@app.get("/health", response_model=HealthResponse)
+async def health():
+    """Check readiness of API and downstream services."""
+    checks = {
+        "api": "healthy",
+        "qdrant": "healthy" if services.retriever else "unavailable",
+        "storage": "healthy" if services.minio_client else "unavailable",
+        "llm": "healthy" if services.rag_service else "unavailable",
+    }
+    overall = "healthy" if all(v == "healthy" for v in checks.values()) else "degraded"
+
+    return HealthResponse(
+        status=overall,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        services=checks,
+    )
+
+
+# ============================================
+# Search Endpoint
+# ============================================
+
+def _to_api_search_result(item) -> SearchResult:
+    metadata = getattr(item, "metadata", None) or {}
+    return SearchResult(
+        chunk_id=str(item.id),
+        text=item.text,
+        score=float(item.score),
+        source_file=metadata.get("source_file", "unknown"),
+        page_number=metadata.get("page_number"),
+        dense_score=getattr(item, "dense_score", None),
+        sparse_score=getattr(item, "sparse_score", None),
+        rrf_score=getattr(item, "rrf_score", None),
+    )
+
+
+@app.post("/search", response_model=SearchResponse)
+async def search(
+    request: SearchRequest,
+    retriever=Depends(get_retriever),
+    settings: Settings = Depends(get_settings),
+):
+    """
+    Search indexed document chunks using hybrid (dense + BM25 RRF),
+    dense-only, or sparse-only (BM25) retrieval.
+    """
+    start = time.time()
+    collection = request.collection or settings.qdrant_collection
+    mode = SearchMode(request.mode)
+
+    response = await search_with_retry(
+        retriever,
+        request.query,
+        request.top_k,
+        collection,
+        mode=mode,
+    )
+
+    results = [_to_api_search_result(r) for r in response.results]
+
+    return SearchResponse(
+        query=request.query,
+        results=results,
+        total_results=len(results),
+        mode=mode.value,
+        search_time_ms=(time.time() - start) * 1000,
+    )
+
+
+# ============================================
+# Query Endpoint (RAG)
+# ============================================
+
+@app.post("/query", response_model=QueryResponse)
+async def query(
+    request: QueryRequest,
+    retriever=Depends(get_retriever),
+    rag_service=Depends(get_rag_service),
+    settings: Settings = Depends(get_settings),
+):
+    """
+    Answer a question using RAG:
+    1. Retrieve relevant chunks (hybrid dense + BM25 RRF by default)
+    2. Optionally rerank candidates with Cohere
+    3. Generate grounded answer with citations via RAGService
+    4. Optionally verify faithfulness when ``verify=True``
+    """
+    start = time.time()
+    collection = request.collection or settings.qdrant_collection
+    mode = SearchMode(request.mode)
+
+    # Step 1: Retrieve
+    search_start = time.time()
+    fetch_k = (
+        request.top_k * 4
+        if (request.use_reranking and services.reranker)
+        else request.top_k
+    )
+    search_response = await search_with_retry(
+        retriever,
+        request.query,
+        fetch_k,
+        collection,
+        mode=mode,
+    )
+    search_time = (time.time() - search_start) * 1000
+
+    candidate_results = list(search_response.results)
+
+    # Step 1.5: Optional reranking
+    if request.use_reranking and services.reranker and candidate_results:
+        try:
+            reranked_texts = services.reranker.rerank(
+                query=request.query,
+                documents=[r.text for r in candidate_results],
+                top_k=request.top_k,
+            )
+            text_to_result = {r.text: r for r in candidate_results}
+            selected_results = [
+                text_to_result[t] for t in reranked_texts if t in text_to_result
+            ]
+        except Exception as exc:
+            logger.warning("Reranking failed, using original order", error=str(exc))
+            selected_results = candidate_results[: request.top_k]
+    else:
+        selected_results = candidate_results[: request.top_k]
+
+    sources = [
+        {"text": r.text, "score": r.score, "metadata": r.metadata}
+        for r in selected_results
+    ]
+
+    # Step 2: Generate (and verify if requested)
+    gen_start = time.time()
+    llm_response = await generate_with_retry(
+        rag_service,
+        request.query,
+        sources,
+        request.temperature,
+        verify=request.verify,
+    )
+    gen_time = (time.time() - gen_start) * 1000
+
+    api_results = [_to_api_search_result(r) for r in selected_results]
+    citations = [
+        Citation(
+            index=c.index,
+            source_file=c.source_file,
+            page_number=c.page_number,
+            text_snippet=c.text_snippet[:200],
+        )
+        for c in llm_response.citations
+    ]
+
+    total_time_ms = (time.time() - start) * 1000
+    metrics_tracker.record_query(
+        total_time_ms=total_time_ms,
+        faithfulness_score=llm_response.faithfulness_score,
+    )
+
+    return QueryResponse(
+        query=request.query,
+        answer=llm_response.answer,
+        citations=citations,
+        sources=api_results,
+        model=llm_response.model,
+        faithfulness_score=llm_response.faithfulness_score,
+        verified=llm_response.verified,
+        search_time_ms=search_time,
+        generation_time_ms=gen_time,
+        total_time_ms=total_time_ms,
+    )
+
+
+# ============================================
+# Upload Endpoint
+# ============================================
+
+@app.post("/upload", response_model=UploadResponse)
+async def upload(
+    file: Annotated[UploadFile, File(description="Document to upload")],
+    minio=Depends(get_minio),
+    settings: Settings = Depends(get_settings),
+):
+    """Upload a PDF, DOCX, TXT, or MD document to MinIO for processing."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename")
+
+    allowed = {".pdf", ".txt", ".md", ".docx"}
+    ext = "." + file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else ""
+    if ext not in allowed:
+        raise HTTPException(status_code=400, detail=f"Allowed extensions: {sorted(allowed)}")
+
+    file_id = str(uuid.uuid4())
+    object_name = f"{file_id}_{file.filename}"
+    content = await file.read()
+
+    minio.put_object(
+        settings.minio_bucket_raw,
+        object_name,
+        BytesIO(content),
+        len(content),
+    )
+
+    logger.info("File uploaded", file_id=file_id, filename=file.filename, size=len(content))
+
+    return UploadResponse(
+        file_id=file_id,
+        filename=file.filename,
+        size_bytes=len(content),
+        status="uploaded",
+    )
+
+
+# ============================================
+# Process Endpoint
+# ============================================
+
+@app.post("/process/{file_id}", response_model=ProcessResponse)
+async def process(
+    file_id: str,
+    minio=Depends(get_minio),
+    retriever=Depends(get_retriever),
+    chunker: SemanticChunker = Depends(get_chunker),
+    settings: Settings = Depends(get_settings),
+):
+    """
+    Process an uploaded document (PDF, DOCX, TXT, MD):
+    1. Download raw file bytes from MinIO
+    2. Extract structured page text via ``document_processor.process_document_bytes``
+    3. Split pages into chunks via ``SemanticChunker``
+    4. Embed chunks and upsert dense vectors into Qdrant
+    5. Index chunks into the retriever's BM25 sparse index
+    """
+    from qdrant_client.models import PointStruct
+
+    objects = list(minio.list_objects(settings.minio_bucket_raw, prefix=file_id))
+    if not objects:
+        raise DocumentNotFound(file_id)
+
+    obj = objects[0]
+    filename = obj.object_name.split("_", 1)[1] if "_" in obj.object_name else obj.object_name
+
+    logger.info("Processing document", file_id=file_id, filename=filename)
+
+    response = minio.get_object(settings.minio_bucket_raw, obj.object_name)
+    try:
+        content = response.read()
+    finally:
+        response.close()
+        response.release_conn()
+
+    try:
+        processed_doc = process_document_bytes(content, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not processed_doc.pages or not processed_doc.full_text.strip():
+        raise HTTPException(status_code=400, detail="No text extracted from document")
+
+    # Chunk each page using SemanticChunker
+    chunk_records: list[dict] = []
+    for page in processed_doc.pages:
+        page_chunks = chunker.chunk(
+            page.text,
+            source_file=filename,
+            page_number=page.page_number,
+        )
+        for chunk in page_chunks:
+            chunk_records.append({
+                "text": chunk.text,
+                "source_file": filename,
+                "page_number": chunk.metadata.page_number,
+                "semantic_type": chunk.metadata.semantic_type,
+                "importance_score": chunk.metadata.importance_score,
+                "token_count": chunk.metadata.token_count,
+                "headers": chunk.metadata.headers,
+                "file_id": file_id,
+            })
+
+    if not chunk_records:
+        raise HTTPException(status_code=400, detail="No chunks created")
+
+    # Ensure Qdrant collection exists before upsert
+    if hasattr(retriever, "ensure_collection"):
+        retriever.ensure_collection(settings.qdrant_collection)
+
+    # Embed chunks
+    texts = [c["text"] for c in chunk_records]
+    embeddings = list(retriever.embedder.embed_batch(texts, show_progress=False))
+
+    # Build Qdrant points and BM25 documents
+    points = []
+    bm25_docs = []
+    for idx, (record, emb) in enumerate(zip(chunk_records, embeddings)):
+        point_id = hashlib.md5(f"{file_id}_{idx}".encode("utf-8")).hexdigest()
+        payload = dict(record)
+        points.append(
+            PointStruct(
+                id=point_id,
+                vector={"dense": emb.dense.to_list()},
+                payload=payload,
+            )
+        )
+        bm25_docs.append({
+            "id": point_id,
+            "text": record["text"],
+            "metadata": payload,
+        })
+
+    retriever.client.upsert(
+        collection_name=settings.qdrant_collection,
+        points=points,
+    )
+
+    if hasattr(retriever, "index_bm25_documents"):
+        retriever.index_bm25_documents(bm25_docs, collection=settings.qdrant_collection)
+
+    logger.info("Document indexed", file_id=file_id, filename=filename, chunks=len(points))
+
+    return ProcessResponse(
+        file_id=file_id,
+        filename=filename,
+        chunks_created=len(points),
+        status="processed",
+    )
+
+
+# ============================================
+# Collections & Metrics Endpoints
+# ============================================
+
+@app.get("/collections")
+async def list_collections(retriever=Depends(get_retriever)):
+    """List Qdrant vector collections."""
+    cols = retriever.client.get_collections()
+    return {"collections": [{"name": c.name} for c in cols.collections]}
+
+
+@app.get("/collections/{name}")
+async def get_collection(name: str, retriever=Depends(get_retriever)):
+    """Get statistics for a specific Qdrant collection."""
+    try:
+        info = retriever.client.get_collection(name)
+        points_count = getattr(info, "points_count", 0) or 0
+        vectors_count = getattr(info, "vectors_count", None)
+        if vectors_count is None:
+            vectors_count = points_count
+        return {
+            "name": name,
+            "points_count": points_count,
+            "vectors_count": vectors_count,
+            "status": str(info.status),
+        }
+    except Exception:
+        raise HTTPException(status_code=404, detail=f"Collection not found: {name}")
+
+
+@app.get("/metrics")
+async def get_metrics(settings: Settings = Depends(get_settings)):
+    """Return live pipeline metrics and collection counts."""
+    collections_info: list[dict] = []
+    total_chunks = 0
+
+    if services.retriever is not None:
+        try:
+            cols = services.retriever.client.get_collections()
+            for col in cols.collections:
+                try:
+                    info = services.retriever.client.get_collection(col.name)
+                    points_count = getattr(info, "points_count", 0) or 0
+                    vectors_count = getattr(info, "vectors_count", None)
+                    if vectors_count is None:
+                        vectors_count = points_count
+                    total_chunks += points_count
+                    collections_info.append({
+                        "name": col.name,
+                        "points_count": points_count,
+                        "vectors_count": vectors_count,
+                        "status": str(info.status),
+                    })
+                except Exception:
+                    collections_info.append({
+                        "name": col.name,
+                        "points_count": 0,
+                        "vectors_count": 0,
+                        "status": "unknown",
+                    })
+        except Exception as exc:
+            logger.warning("Could not fetch Qdrant metrics", error=str(exc))
+
+    return {
+        "collections": collections_info,
+        "total_chunks": total_chunks,
+        "queries_total": metrics_tracker.queries_total,
+        "avg_response_time_ms": metrics_tracker.avg_response_time_ms,
+        "avg_faithfulness_score": metrics_tracker.avg_faithfulness_score,
+        "llm_provider": settings.llm_provider,
+        "llm_model": settings.llm_model,
+        "embedding_model": settings.embedding_model,
+    }
+
+
+# ============================================
+# Feedback Endpoints
+# ============================================
+
+@app.post("/feedback", response_model=FeedbackResponse)
+async def submit_feedback(feedback: FeedbackRequest):
+    """Record user feedback for a query response."""
+    feedback_id = str(uuid.uuid4())
+    entry = {
+        "feedback_id": feedback_id,
+        "query_id": feedback.query_id,
+        "rating": feedback.rating,
+        "helpful": feedback.helpful,
+        "comment": feedback.comment,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    _feedback_store.append(entry)
+
+    logger.info(
+        "Feedback received",
+        feedback_id=feedback_id,
+        rating=feedback.rating,
+        helpful=feedback.helpful,
+    )
+
+    return FeedbackResponse(status="recorded", feedback_id=feedback_id)
+
+
+@app.get("/feedback/summary")
+async def feedback_summary():
+    """Return aggregate summary of collected user feedback."""
+    if not _feedback_store:
+        return {"total": 0, "avg_rating": 0, "helpful_pct": 0}
+
+    total = len(_feedback_store)
+    avg_rating = sum(f["rating"] for f in _feedback_store) / total
+    helpful_count = sum(1 for f in _feedback_store if f["helpful"])
+
+    return {
+        "total": total,
+        "avg_rating": round(avg_rating, 2),
+        "helpful_pct": round(helpful_count / total * 100, 1),
+        "rating_distribution": {
+            i: sum(1 for f in _feedback_store if f["rating"] == i) for i in range(1, 6)
+        },
+    }
+
+
+# ============================================
+# Evaluation Endpoint (RAGAS)
+# ============================================
+
+@app.post("/evaluate")
+async def run_evaluation(
+    retriever=Depends(get_retriever),
+    rag_service=Depends(get_rag_service),
+):
+    """Run RAGAS evaluation on tests/evaluation/test_cases.json."""
+    try:
+        from evaluation.ragas_eval import RAGASEvaluator
+
+        evaluator = RAGASEvaluator(
+            rag_pipeline=rag_service,
+            retriever=retriever,
+            use_reranking=False,
+        )
+
+        test_cases_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            "tests",
+            "evaluation",
+            "test_cases.json",
+        )
+
+        if not os.path.exists(test_cases_path):
+            raise HTTPException(status_code=404, detail="Test cases not found")
+
+        report = evaluator.run_evaluation(test_cases_path)
+
+        return {
+            "status": "complete",
+            "total_cases": report.total_cases,
+            "successful_cases": report.successful_cases,
+            "scores": {
+                "faithfulness": round(report.avg_faithfulness, 4),
+                "answer_relevancy": round(report.avg_answer_relevancy, 4),
+                "context_precision": round(report.avg_context_precision, 4),
+                "context_recall": round(report.avg_context_recall, 4),
+                "answer_correctness": round(report.avg_answer_correctness, 4),
+            },
+            "scores_by_type": report.scores_by_type,
+            "failure_modes": report.failure_modes,
+        }
+    except ImportError as exc:
+        raise HTTPException(status_code=500, detail=f"Evaluation module not available: {exc}")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
