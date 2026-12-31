@@ -275,6 +275,8 @@ def evaluate_config(
     test_cases: list[dict],
     mode: SearchMode,
     dense_model,
+    reranker=None,
+    multi_query: bool = False,
 ) -> dict:
     qdrant = _LocalQdrant()
     embedder = HybridEmbedder(dense_model=dense_model, cache_embeddings=False)
@@ -293,15 +295,31 @@ def evaluate_config(
     for tc in test_cases:
         required = set(tc.get("contexts_required") or [])
         t0 = time.perf_counter()
-        resp = retriever.search(query=tc["question"], top_k=5, mode=mode)
+        fetch_k = 12 if reranker is not None else 5
+        if multi_query:
+            resp = retriever.multi_query_search(query=tc["question"], top_k=fetch_k, mode=mode)
+        else:
+            resp = retriever.search(query=tc["question"], top_k=fetch_k, mode=mode)
+
+        results = list(resp.results)
+        if reranker is not None and results:
+            reranked = reranker.rerank_with_scores(
+                query=tc["question"],
+                documents=[r.text for r in results],
+                top_k=5,
+            )
+            results = [results[item.index] for item in reranked if 0 <= item.index < len(results)]
+        else:
+            results = results[:5]
+
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
         if not required:
-            top_score = resp.results[0].score if resp.results else 0.0
+            top_score = results[0].score if results else 0.0
             unanswerable_top_scores.append(top_score)
             continue
 
-        retrieved_secs = [r.metadata.get("section_ids", []) for r in resp.results]
+        retrieved_secs = [r.metadata.get("section_ids", []) for r in results]
 
         def recall_at(k: int) -> float:
             found = {s for sec_list in retrieved_secs[:k] for s in sec_list}
@@ -361,12 +379,73 @@ def evaluate_config(
     }
 
 
+def evaluate_ops_corpus(
+    corpus_dir: Path,
+    ops_cases_path: Path,
+    dense_model,
+    reranker=None,
+) -> list[dict]:
+    """Evaluate BM25, BGE dense, Hybrid RRF, Multi-Query, and Reranker on multi-doc ops files (PDF + MD)."""
+    from document_processor import process_document
+
+    chunker = SemanticChunker(chunk_size=120, chunk_overlap=20, strategy=ChunkingStrategy.SEMANTIC)
+    docs = []
+    idx = 0
+    for path in sorted(corpus_dir.iterdir()):
+        if path.suffix.lower() not in {".pdf", ".md", ".txt", ".docx"}:
+            continue
+        processed = process_document(str(path))
+        for page in processed.pages:
+            for chunk in chunker.chunk(page.text, source_file=path.name, page_number=page.page_number):
+                docs.append({
+                    "id": f"ops_{idx}",
+                    "text": f"File: {path.name} (Page {page.page_number})\n{chunk.text}",
+                    "metadata": {
+                        "source_file": path.name,
+                        "page_number": page.page_number,
+                        "section_ids": [path.name],
+                    },
+                })
+                idx += 1
+
+    with open(ops_cases_path, encoding="utf-8") as f:
+        raw_cases = json.load(f)["test_cases"]
+
+    # Map ops cases into the same evaluator shape (required_files -> contexts_required)
+    mapped_cases = [
+        {
+            "id": tc["id"],
+            "question": tc["question"],
+            "contexts_required": tc["required_files"],
+            "reasoning_type": tc["reasoning_type"],
+        }
+        for tc in raw_cases
+    ]
+
+    configs = [
+        ("ops_bm25", SearchMode.SPARSE, None, False),
+        ("ops_dense", SearchMode.DENSE, None, False),
+        ("ops_hybrid_rrf", SearchMode.HYBRID, None, False),
+        ("ops_hybrid_multi_query", SearchMode.HYBRID, None, True),
+    ]
+    if reranker is not None:
+        configs.append(("ops_hybrid_reranked", SearchMode.HYBRID, reranker, False))
+
+    out = []
+    for name, mode, rr, mq in configs:
+        out.append(evaluate_config(name, docs, mapped_cases, mode, dense_model, reranker=rr, multi_query=mq))
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run deterministic IR retrieval evaluation")
     parser.add_argument("--handbook", default="sample_data/company_handbook.txt")
     parser.add_argument("--test-cases", default="tests/evaluation/test_cases.json")
     parser.add_argument("--output", default="tests/evaluation/ir_results.json")
     parser.add_argument("--use-bge", action="store_true", help="Load real BAAI/bge-small-en-v1.5 instead of offline hash-dense")
+    parser.add_argument("--use-reranker", action="store_true", help="Also run local cross-encoder reranker ablation")
+    parser.add_argument("--ops-corpus", default="", help="Optional multi-doc ops corpus directory (e.g. sample_data/ops_docs)")
+    parser.add_argument("--ops-cases", default="tests/evaluation/ops_test_cases.json")
     args = parser.parse_args()
 
     handbook_text = Path(args.handbook).read_text(encoding="utf-8")
@@ -380,32 +459,52 @@ def main():
         dense_model = _OfflineTFEmbedder(dim=384)
         dense_label = "offline-bow-cosine-384"
 
+    reranker = None
+    reranker_label = None
+    if args.use_reranker:
+        from reranker import LocalCrossEncoderReranker
+        reranker = LocalCrossEncoderReranker()
+        reranker_label = reranker.model_name
+
+    ctx_docs = build_chunks(handbook_text, 120, 20, True)
+    raw_250 = build_chunks(handbook_text, 250, 40, False)
+    raw_120 = build_chunks(handbook_text, 120, 20, False)
+
     runs = [
-        ("bm25_raw_250", build_chunks(handbook_text, 250, 40, False), SearchMode.SPARSE),
-        ("bm25_raw_120", build_chunks(handbook_text, 120, 20, False), SearchMode.SPARSE),
-        ("bm25_contextual_120", build_chunks(handbook_text, 120, 20, True), SearchMode.SPARSE),
-        ("dense_contextual_120", build_chunks(handbook_text, 120, 20, True), SearchMode.DENSE),
-        ("hybrid_rrf_raw_250", build_chunks(handbook_text, 250, 40, False), SearchMode.HYBRID),
-        ("hybrid_rrf_contextual_120", build_chunks(handbook_text, 120, 20, True), SearchMode.HYBRID),
+        ("bm25_raw_250", raw_250, SearchMode.SPARSE, None, False),
+        ("bm25_raw_120", raw_120, SearchMode.SPARSE, None, False),
+        ("bm25_contextual_120", ctx_docs, SearchMode.SPARSE, None, False),
+        ("dense_contextual_120", ctx_docs, SearchMode.DENSE, None, False),
+        ("hybrid_rrf_raw_250", raw_250, SearchMode.HYBRID, None, False),
+        ("hybrid_rrf_contextual_120", ctx_docs, SearchMode.HYBRID, None, False),
+        ("hybrid_multi_query_120", ctx_docs, SearchMode.HYBRID, None, True),
     ]
+    if reranker is not None:
+        runs.append(("hybrid_reranked_120", ctx_docs, SearchMode.HYBRID, reranker, False))
 
     results = []
-    for name, docs, mode in runs:
-        res = evaluate_config(name, docs, test_cases, mode, dense_model)
+    for name, docs, mode, rr, mq in runs:
+        res = evaluate_config(name, docs, test_cases, mode, dense_model, reranker=rr, multi_query=mq)
         results.append(res)
+
+    ops_results = []
+    if args.ops_corpus and Path(args.ops_corpus).is_dir():
+        ops_results = evaluate_ops_corpus(Path(args.ops_corpus), Path(args.ops_cases), dense_model, reranker=reranker)
 
     payload = {
         "source_document": args.handbook,
         "test_cases": args.test_cases,
         "dense_encoder": dense_label,
+        "reranker": reranker_label,
         "results": results,
+        "ops_results": ops_results,
     }
     Path(args.output).write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    print(f"Dense encoder: {dense_label}")
+    print(f"Dense encoder: {dense_label} | Reranker: {reranker_label or 'none'}")
     print(f"{'Config':<28} {'Chunks':>6} {'R@1':>7} {'R@3':>7} {'R@5':>7} {'MRR@5':>7} {'nDCG@5':>7} {'p50ms':>7} {'p95ms':>7}")
     print("-" * 92)
-    for r in results:
+    for r in results + ops_results:
         print(
             f"{r['config']:<28} {r['num_chunks']:>6} {r['recall_at_1']:>7.3f} {r['recall_at_3']:>7.3f} "
             f"{r['recall_at_5']:>7.3f} {r['mrr_at_5']:>7.3f} {r['ndcg_at_5']:>7.3f} "

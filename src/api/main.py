@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     chunk_size: int = 250
     chunk_overlap: int = 40
 
+    # Vector search
+    use_qdrant_native_sparse: bool = False
+
     # Timeouts
     llm_timeout: int = 60
     search_timeout: int = 30
@@ -360,7 +363,6 @@ class MetricsTracker:
 
 metrics_tracker = MetricsTracker()
 _feedback_store: list[dict] = []
-_document_acl_store: dict[str, dict[str, Any]] = {}
 
 
 # ============================================
@@ -397,12 +399,12 @@ class AsyncServiceManager:
 
         # Initialize retriever
         try:
-            from retriever import HybridRetriever
             self.retriever = HybridRetriever(
                 host=settings.qdrant_host,
                 port=settings.qdrant_port,
                 collection_name=settings.qdrant_collection,
                 embedding_model=settings.embedding_model,
+                use_native_sparse=settings.use_qdrant_native_sparse,
             )
             logger.info("Retriever initialized")
         except Exception as exc:
@@ -822,23 +824,32 @@ async def upload(
     object_name = f"{file_id}_{file.filename}"
     content = await file.read()
 
-    await asyncio.to_thread(
-        minio.put_object,
-        settings.minio_bucket_raw,
-        object_name,
-        BytesIO(content),
-        len(content),
-    )
-
-    acl: dict[str, Any] = {}
+    minio_metadata: dict[str, str] = {}
     if tenant_id:
-        acl["tenant_id"] = tenant_id
+        minio_metadata["x-amz-meta-tenant-id"] = tenant_id
     if allowed_roles:
         parsed_roles = [r.strip() for r in allowed_roles.split(",") if r.strip()]
         if parsed_roles:
-            acl["allowed_roles"] = parsed_roles
-    if acl:
-        _document_acl_store[file_id] = acl
+            minio_metadata["x-amz-meta-allowed-roles"] = ",".join(parsed_roles)
+
+    def _put_with_metadata():
+        try:
+            minio.put_object(
+                settings.minio_bucket_raw,
+                object_name,
+                BytesIO(content),
+                len(content),
+                metadata=minio_metadata or None,
+            )
+        except TypeError:
+            minio.put_object(
+                settings.minio_bucket_raw,
+                object_name,
+                BytesIO(content),
+                len(content),
+            )
+
+    await asyncio.to_thread(_put_with_metadata)
 
     logger.info("File uploaded", file_id=file_id, filename=file.filename, size=len(content))
 
@@ -854,10 +865,27 @@ async def upload(
 # Process & Delete Document Endpoints
 # ============================================
 
-def _fetch_minio_object(minio, bucket: str, object_name: str) -> bytes:
+def _fetch_minio_object_and_acl(minio, bucket: str, object_name: str) -> tuple[bytes, dict[str, Any]]:
+    acl: dict[str, Any] = {}
+    if hasattr(minio, "stat_object"):
+        try:
+            stat = minio.stat_object(bucket, object_name)
+            raw_meta = getattr(stat, "metadata", None) or {}
+            lower_meta = {k.lower(): v for k, v in raw_meta.items()}
+            tenant = lower_meta.get("x-amz-meta-tenant-id")
+            roles_csv = lower_meta.get("x-amz-meta-allowed-roles")
+            if tenant:
+                acl["tenant_id"] = str(tenant)
+            if roles_csv:
+                roles = [r.strip() for r in str(roles_csv).split(",") if r.strip()]
+                if roles:
+                    acl["allowed_roles"] = roles
+        except Exception as exc:
+            logger.debug("Could not read MinIO object metadata", object_name=object_name, error=str(exc))
+
     response = minio.get_object(bucket, object_name)
     try:
-        return response.read()
+        return response.read(), acl
     finally:
         response.close()
         response.release_conn()
@@ -890,8 +918,8 @@ async def process(
 
     logger.info("Processing document", file_id=file_id, filename=filename)
 
-    content = await asyncio.to_thread(
-        _fetch_minio_object, minio, settings.minio_bucket_raw, obj.object_name
+    content, doc_acl = await asyncio.to_thread(
+        _fetch_minio_object_and_acl, minio, settings.minio_bucket_raw, obj.object_name
     )
 
     try:
@@ -904,7 +932,6 @@ async def process(
         metrics_tracker.record_ingestion(success=False)
         raise HTTPException(status_code=400, detail="No text extracted from document")
 
-    doc_acl = _document_acl_store.get(file_id, {})
     content_hash = hashlib.sha256(content).hexdigest()[:16]
 
     def _build_chunks() -> list[dict]:
@@ -986,8 +1013,6 @@ async def delete_document(
                 minio.remove_object, settings.minio_bucket_raw, obj.object_name
             )
             objects_removed += 1
-
-    _document_acl_store.pop(file_id, None)
 
     if chunks_removed == 0 and objects_removed == 0:
         raise DocumentNotFound(file_id)

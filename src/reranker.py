@@ -222,12 +222,92 @@ class JinaReranker(BaseReranker):
         return results
 
 
+class LocalCrossEncoderReranker(BaseReranker):
+    """
+    Local cross-encoder reranker via HuggingFace transformers (no external API key).
+
+    Defaults to ``cross-encoder/ms-marco-MiniLM-L-6-v2`` (~90 MB) and runs on
+    MPS, CUDA, or CPU.
+    """
+
+    def __init__(
+        self,
+        model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        device: str | None = None,
+    ):
+        import torch
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+        self.torch = torch
+        self.model_name = model
+        self.device = device or (
+            "mps" if torch.backends.mps.is_available()
+            else "cuda" if torch.cuda.is_available()
+            else "cpu"
+        )
+        self.tokenizer = AutoTokenizer.from_pretrained(model)
+        self.model = AutoModelForSequenceClassification.from_pretrained(model).to(self.device).eval()
+        logger.info("LocalCrossEncoderReranker initialized", model=model, device=self.device)
+
+    def rerank(
+        self,
+        query: str,
+        documents: list[str],
+        top_k: int = 5,
+    ) -> list[str]:
+        results = self.rerank_with_scores(query, documents, top_k)
+        return [r.text for r in results]
+
+    def rerank_with_scores(
+        self,
+        query: str,
+        documents: list[str],
+        top_k: int = 5,
+    ) -> list[RerankedResult]:
+        if not documents:
+            return []
+
+        start = time.time()
+        pairs = [(query, doc) for doc in documents]
+        with self.torch.inference_mode():
+            encoded = self.tokenizer(
+                pairs,
+                padding=True,
+                truncation=True,
+                max_length=512,
+                return_tensors="pt",
+            ).to(self.device)
+            logits = self.model(**encoded).logits.squeeze(-1)
+            scores = logits.detach().cpu().tolist()
+            if isinstance(scores, float):
+                scores = [scores]
+
+        ranked = sorted(enumerate(scores), key=lambda item: item[1], reverse=True)[: min(top_k, len(documents))]
+        elapsed = (time.time() - start) * 1000
+        results = [
+            RerankedResult(
+                text=documents[idx],
+                index=idx,
+                relevance_score=float(score),
+            )
+            for idx, score in ranked
+        ]
+        logger.info(
+            "Local cross-encoder rerank complete",
+            query=query[:50],
+            input_docs=len(documents),
+            output_docs=len(results),
+            time_ms=f"{elapsed:.1f}",
+        )
+        return results
+
+
 def create_reranker(provider: str = "cohere", **kwargs) -> BaseReranker:
     """
     Factory function to create a reranker.
 
     Args:
-        provider: "cohere" or "jina"
+        provider: "cohere", "jina", or "local"
 
     Returns:
         Configured reranker instance
@@ -236,5 +316,7 @@ def create_reranker(provider: str = "cohere", **kwargs) -> BaseReranker:
         return CohereReranker(**kwargs)
     elif provider == "jina":
         return JinaReranker(**kwargs)
+    elif provider == "local":
+        return LocalCrossEncoderReranker(**kwargs)
     else:
-        raise ValueError(f"Unknown reranker provider: {provider}. Use 'cohere' or 'jina'.")
+        raise ValueError(f"Unknown reranker provider: {provider}. Use 'cohere', 'jina', or 'local'.")

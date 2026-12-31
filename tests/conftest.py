@@ -164,19 +164,33 @@ class InMemoryQdrantClient:
 
 
 class InMemoryMinioClient:
-    """Minimal in-memory MinIO client double for upload/process API tests."""
+    """Minimal in-memory MinIO client double supporting object metadata for ACL persistence."""
 
     def __init__(self):
         self.buckets: dict[str, dict[str, bytes]] = {"raw-documents": {}}
+        self.metadata: dict[str, dict[str, dict[str, str]]] = {"raw-documents": {}}
 
     def bucket_exists(self, bucket_name: str) -> bool:
         return bucket_name in self.buckets
 
     def make_bucket(self, bucket_name: str) -> None:
         self.buckets.setdefault(bucket_name, {})
+        self.metadata.setdefault(bucket_name, {})
 
-    def put_object(self, bucket_name: str, object_name: str, data: BytesIO, length: int):
+    def put_object(
+        self,
+        bucket_name: str,
+        object_name: str,
+        data: BytesIO,
+        length: int,
+        metadata: dict[str, str] | None = None,
+    ):
         self.buckets.setdefault(bucket_name, {})[object_name] = data.read(length)
+        self.metadata.setdefault(bucket_name, {})[object_name] = dict(metadata or {})
+
+    def stat_object(self, bucket_name: str, object_name: str):
+        meta = self.metadata.get(bucket_name, {}).get(object_name, {})
+        return SimpleNamespace(metadata=dict(meta))
 
     def list_objects(self, bucket_name: str, prefix: str = ""):
         bucket = self.buckets.get(bucket_name, {})
@@ -203,6 +217,7 @@ class InMemoryMinioClient:
 
     def remove_object(self, bucket_name: str, object_name: str):
         self.buckets.get(bucket_name, {}).pop(object_name, None)
+        self.metadata.get(bucket_name, {}).pop(object_name, None)
 
 
 @pytest.fixture

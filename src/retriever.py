@@ -93,6 +93,7 @@ class HybridRetriever:
         embedding_model: str = DEFAULT_EMBEDDING_MODEL,
         dense_weight: float = 0.7,
         sparse_weight: float = 0.3,
+        use_native_sparse: bool = False,
         client: QdrantClient | None = None,
         embedder: HybridEmbedder | None = None,
     ):
@@ -106,6 +107,9 @@ class HybridRetriever:
             embedding_model: Dense sentence-transformers model name
             dense_weight: Weight applied to dense RRF rank contribution
             sparse_weight: Weight applied to BM25 sparse RRF rank contribution
+            use_native_sparse: When True, HYBRID mode executes server-side Qdrant
+                Prefetch + Fusion.RRF against stored sparse vectors instead of
+                loading the corpus into Python RAM for rank-bm25
             client: Optional pre-configured QdrantClient (for DI/testing)
             embedder: Optional pre-configured HybridEmbedder (for DI/testing)
         """
@@ -114,6 +118,7 @@ class HybridRetriever:
         self.collection_name = collection_name
         self.dense_weight = dense_weight
         self.sparse_weight = sparse_weight
+        self.use_native_sparse = use_native_sparse
 
         logger.info(
             "Initializing HybridRetriever",
@@ -343,9 +348,18 @@ class HybridRetriever:
             dense_count, sparse_count = 0, len(results)
 
         elif mode == SearchMode.HYBRID:
-            results, dense_count, sparse_count = self._hybrid_search(
-                query, top_k, collection, qdrant_filter, filters
-            )
+            if self.use_native_sparse:
+                results = self.native_hybrid_search(
+                    query=query,
+                    top_k=top_k,
+                    collection=collection,
+                    filters=filters,
+                )
+                dense_count, sparse_count = len(results), len(results)
+            else:
+                results, dense_count, sparse_count = self._hybrid_search(
+                    query, top_k, collection, qdrant_filter, filters
+                )
 
         else:
             raise ValueError(f"Unknown search mode: {mode}")
@@ -530,6 +544,89 @@ class HybridRetriever:
 
         fused_pairs.sort(key=lambda item: item[0], reverse=True)
         return [result for _, result in fused_pairs]
+
+    @staticmethod
+    def expand_multi_hop_queries(query: str, max_subqueries: int = 4) -> list[str]:
+        """
+        Deterministically split compound synthesis/multi-hop questions into
+        focused sub-queries (e.g. comma/colon clauses or 'and' lists) while
+        always keeping the original query first.
+        """
+        import re
+
+        base = query.strip()
+        subqueries = [base]
+
+        # Split on colon-introduced lists (e.g. "Compare X: pension, health, and training")
+        if ":" in base:
+            prefix, tail = base.split(":", 1)
+            parts = [p.strip(" ?.") for p in re.split(r",|\band\b", tail) if len(p.strip()) >= 3]
+            if len(parts) >= 2:
+                for part in parts:
+                    candidate = f"{part}"
+                    if candidate not in subqueries:
+                        subqueries.append(candidate)
+        else:
+            # Split compound "X and Y" clauses when both halves carry content words
+            parts = [p.strip(" ?.") for p in re.split(r"\band\b|\bversus\b|\bvs\.?\b", base, flags=re.IGNORECASE)]
+            if len(parts) >= 2 and all(len(p.split()) >= 2 for p in parts):
+                for part in parts:
+                    if part and part not in subqueries:
+                        subqueries.append(part)
+
+        return subqueries[:max_subqueries]
+
+    def multi_query_search(
+        self,
+        query: str,
+        top_k: int = 5,
+        mode: SearchMode = SearchMode.HYBRID,
+        collection: str | None = None,
+        filters: dict | None = None,
+    ) -> SearchResponse:
+        """
+        Retrieve across deterministic sub-queries and merge unique chunks via RRF.
+        Improves recall on multi-topic synthesis queries without extra LLM calls.
+        """
+        start_time = time.time()
+        subqueries = self.expand_multi_hop_queries(query)
+        if len(subqueries) == 1:
+            return self.search(query=query, top_k=top_k, mode=mode, collection=collection, filters=filters)
+
+        rrf_scores: dict[str, float] = {}
+        best_result: dict[str, SearchResult] = {}
+        per_q_k = max(top_k, 5)
+
+        for sq in subqueries:
+            resp = self.search(query=sq, top_k=per_q_k, mode=mode, collection=collection, filters=filters)
+            for rank, res in enumerate(resp.results, start=1):
+                rrf_scores[res.id] = rrf_scores.get(res.id, 0.0) + 1.0 / (self.RRF_K + rank)
+                if res.id not in best_result:
+                    best_result[res.id] = res
+
+        ranked = sorted(rrf_scores.items(), key=lambda item: item[1], reverse=True)[:top_k]
+        merged = [
+            SearchResult(
+                id=doc_id,
+                text=best_result[doc_id].text,
+                score=score,
+                metadata=dict(best_result[doc_id].metadata),
+                dense_score=best_result[doc_id].dense_score,
+                sparse_score=best_result[doc_id].sparse_score,
+                rrf_score=score,
+            )
+            for doc_id, score in ranked
+        ]
+        elapsed_ms = (time.time() - start_time) * 1000.0
+        return SearchResponse(
+            query=query,
+            results=merged,
+            mode=mode,
+            total_results=len(merged),
+            search_time_ms=elapsed_ms,
+            dense_count=len(merged),
+            sparse_count=len(merged),
+        )
 
     def native_hybrid_search(
         self,

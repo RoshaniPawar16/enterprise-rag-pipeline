@@ -1,0 +1,150 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "corpus_dir": "sample_data/ops_docs",
+    "description": "Multi-document operational corpus (3 Markdown guides + 2-page PDF with bordered alarm and port tables)",
+    "total_cases": 20
+  },
+  "test_cases": [
+    {
+      "id": "ops_001",
+      "question": "What operator action is required for alarm code ALM_PLC_408?",
+      "required_files": ["alarm_codes_table.pdf"],
+      "required_keywords": ["ALM_PLC_408", "PLC-B"],
+      "reasoning_type": "table_and_code"
+    },
+    {
+      "id": "ops_002",
+      "question": "What pressure threshold triggers ALM_VAC_104?",
+      "required_files": ["alarm_codes_table.pdf"],
+      "required_keywords": ["ALM_VAC_104", "5.0e-5"],
+      "reasoning_type": "table_and_code"
+    },
+    {
+      "id": "ops_003",
+      "question": "Which maintenance window applies to Prometheus on port 9090?",
+      "required_files": ["alarm_codes_table.pdf"],
+      "required_keywords": ["9090", "Sun 04:00-04:30"],
+      "reasoning_type": "table_and_code"
+    },
+    {
+      "id": "ops_004",
+      "question": "What roughing pressure is required before opening sector valve VVS-14?",
+      "required_files": ["vacuum_controls_runbook.md"],
+      "required_keywords": ["VVS-14", "1.0e-3"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_005",
+      "question": "When does Penning gauge PG-204 require recalibration?",
+      "required_files": ["vacuum_controls_runbook.md"],
+      "required_keywords": ["PG-204", "15 percent"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_006",
+      "question": "Which extension should operators call before opening dry nitrogen purge line N2-LINE-B?",
+      "required_files": ["vacuum_controls_runbook.md"],
+      "required_keywords": ["77400", "N2-LINE-B"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_007",
+      "question": "What role and authentication are needed to write interlock setpoints?",
+      "required_files": ["deployment_security_policy.md"],
+      "required_keywords": ["controls_engineer", "MFA"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_008",
+      "question": "What are the PostgreSQL RTO and RPO recovery targets?",
+      "required_files": ["deployment_security_policy.md"],
+      "required_keywords": ["20 minutes", "15 minutes"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_009",
+      "question": "How often do API tokens expire under the deployment security policy?",
+      "required_files": ["deployment_security_policy.md"],
+      "required_keywords": ["30 days"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_010",
+      "question": "What are the p95 and p99 latency targets for core query APIs?",
+      "required_files": ["monitoring_slo_guide.md"],
+      "required_keywords": ["400 ms", "900 ms"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_011",
+      "question": "How long is 15-second Prometheus telemetry retained locally versus downsampled rollups?",
+      "required_files": ["monitoring_slo_guide.md"],
+      "required_keywords": ["14 days", "12 months"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_012",
+      "question": "What error rate or ingestion lag triggers an on-call page?",
+      "required_files": ["monitoring_slo_guide.md"],
+      "required_keywords": ["2 percent", "60 seconds"],
+      "reasoning_type": "simple_fact"
+    },
+    {
+      "id": "ops_013",
+      "question": "What happens when turbopump speed stays below 42,000 rpm and what alarm code matches it?",
+      "required_files": ["vacuum_controls_runbook.md", "alarm_codes_table.pdf"],
+      "required_keywords": ["RACK-VAC-03", "ALM_VAC_209"],
+      "reasoning_type": "cross_doc_multi_hop"
+    },
+    {
+      "id": "ops_014",
+      "question": "What are the cryopump temperature limit, matching alarm code, and purge line procedure?",
+      "required_files": ["vacuum_controls_runbook.md", "alarm_codes_table.pdf"],
+      "required_keywords": ["80 K", "ALM_CRYO_312"],
+      "reasoning_type": "cross_doc_multi_hop"
+    },
+    {
+      "id": "ops_015",
+      "question": "Where are Grafana dashboards stored and what port and maintenance window does Grafana use?",
+      "required_files": ["monitoring_slo_guide.md", "alarm_codes_table.pdf"],
+      "required_keywords": ["monitoring/grafana/dashboards/", "3000"],
+      "reasoning_type": "cross_doc_multi_hop"
+    },
+    {
+      "id": "ops_016",
+      "question": "Compare Prometheus scrape interval, local TSDB retention, and its maintenance window.",
+      "required_files": ["monitoring_slo_guide.md", "alarm_codes_table.pdf"],
+      "required_keywords": ["15 seconds", "9090"],
+      "reasoning_type": "cross_doc_multi_hop"
+    },
+    {
+      "id": "ops_017",
+      "question": "What are the CI release gate rules and post-incident review deadline?",
+      "required_files": ["deployment_security_policy.md", "monitoring_slo_guide.md"],
+      "required_keywords": ["signed container image", "48 hours"],
+      "reasoning_type": "cross_doc_multi_hop"
+    },
+    {
+      "id": "ops_018",
+      "question": "What port does Qdrant run on and what backup retention applies to metadata databases?",
+      "required_files": ["alarm_codes_table.pdf", "deployment_security_policy.md"],
+      "required_keywords": ["6333", "30-day"],
+      "reasoning_type": "cross_doc_multi_hop"
+    },
+    {
+      "id": "ops_019",
+      "question": "What is the Kafka broker partition limit for sector 4 telemetry?",
+      "required_files": [],
+      "required_keywords": [],
+      "reasoning_type": "unanswerable"
+    },
+    {
+      "id": "ops_020",
+      "question": "What is the WinCC OA license key expiration date?",
+      "required_files": [],
+      "required_keywords": [],
+      "reasoning_type": "unanswerable"
+    }
+  ]
+}
