@@ -80,8 +80,9 @@ class Settings(BaseSettings):
     chunk_size: int = 250
     chunk_overlap: int = 40
 
-    # Vector search
+    # Vector search & reranking
     use_qdrant_native_sparse: bool = False
+    reranker_provider: str = ""  # "local", "cohere", "jina", or empty (auto-use cohere if COHERE_API_KEY set)
 
     # Timeouts
     llm_timeout: int = 60
@@ -421,13 +422,15 @@ class AsyncServiceManager:
         except Exception as exc:
             logger.warning("RAGService not available", error=str(exc))
 
-        # Initialize Reranker (optional)
+        # Initialize Reranker (optional: local cross-encoder, Cohere, or Jina)
         try:
-            cohere_key = os.getenv("COHERE_API_KEY")
-            if cohere_key:
-                from reranker import CohereReranker
-                self.reranker = CohereReranker(api_key=cohere_key)
-                logger.info("Reranker initialized")
+            provider = settings.reranker_provider.strip().lower()
+            if not provider and os.getenv("COHERE_API_KEY"):
+                provider = "cohere"
+            if provider:
+                from reranker import create_reranker
+                self.reranker = create_reranker(provider)
+                logger.info("Reranker initialized", provider=provider)
         except Exception as exc:
             logger.info("Reranker not available (optional)", reason=str(exc))
 
@@ -1099,6 +1102,7 @@ async def get_metrics(settings: Settings = Depends(get_settings)):
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
         "embedding_model": settings.embedding_model,
+        "reranker_available": services.reranker is not None,
     }
 
 

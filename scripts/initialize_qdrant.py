@@ -58,11 +58,15 @@ def create_collection(
             distance=models.Distance.COSINE,
         ),
     }
+    sparse_vectors_config = {
+        "sparse": models.SparseVectorParams(),
+    }
 
     try:
         client.create_collection(
             collection_name=collection_name,
             vectors_config=vectors_config,
+            sparse_vectors_config=sparse_vectors_config,
         )
         _create_payload_indexes(client, collection_name)
         logger.info("Collection created successfully", name=collection_name)
@@ -73,9 +77,12 @@ def create_collection(
 
 
 def _create_payload_indexes(client: QdrantClient, collection_name: str) -> None:
-    """Create payload indexes for frequently filtered fields."""
+    """Create payload indexes for frequently filtered metadata and ACL fields."""
     index_fields = [
         ("source_file", models.PayloadSchemaType.KEYWORD),
+        ("file_id", models.PayloadSchemaType.KEYWORD),
+        ("tenant_id", models.PayloadSchemaType.KEYWORD),
+        ("allowed_roles", models.PayloadSchemaType.KEYWORD),
         ("page_number", models.PayloadSchemaType.INTEGER),
         ("semantic_type", models.PayloadSchemaType.KEYWORD),
         ("importance_score", models.PayloadSchemaType.FLOAT),
@@ -110,7 +117,10 @@ def verify_collection(
             points=[
                 models.PointStruct(
                     id=test_point_id,
-                    vector={"dense": test_dense},
+                    vector={
+                        "dense": test_dense,
+                        "sparse": models.SparseVector(indices=[1, 42], values=[1.0, 0.5]),
+                    },
                     payload={
                         "text": "Verification test chunk",
                         "source_file": "verify.txt",

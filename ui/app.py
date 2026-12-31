@@ -62,6 +62,13 @@ st.markdown("""
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "uploaded_docs" not in st.session_state:
+    st.session_state.uploaded_docs = []
+
+
+def _parse_roles(raw: str) -> list[str] | None:
+    roles = [r.strip() for r in raw.split(",") if r.strip()]
+    return roles or None
 
 
 # ============================================
@@ -97,38 +104,64 @@ def rag_query(
     collection: str,
     mode: str,
     verify: bool,
+    min_faithfulness: float | None = None,
+    use_reranking: bool = False,
+    tenant_id: str | None = None,
+    roles: list[str] | None = None,
 ) -> dict:
     """Execute a RAG query via POST /query; fall back to /search on LLM timeout."""
+    payload = {
+        "query": query,
+        "top_k": top_k,
+        "temperature": temperature,
+        "collection": collection,
+        "mode": mode,
+        "verify": verify,
+        "use_reranking": use_reranking,
+    }
+    if min_faithfulness is not None and min_faithfulness > 0:
+        payload["min_faithfulness"] = min_faithfulness
+    if tenant_id:
+        payload["tenant_id"] = tenant_id
+    if roles:
+        payload["roles"] = roles
+
     try:
         response = httpx.post(
             f"{RAG_API_URL}/query",
-            json={
-                "query": query,
-                "top_k": top_k,
-                "temperature": temperature,
-                "collection": collection,
-                "mode": mode,
-                "verify": verify,
-            },
+            json=payload,
             timeout=API_TIMEOUT,
         )
         if response.status_code == 200:
             return response.json()
         if response.status_code in (500, 503):
-            return search_fallback(query, top_k, collection, mode)
+            return search_fallback(query, top_k, collection, mode, tenant_id=tenant_id, roles=roles)
         return {"error": f"API error: {response.status_code}"}
     except httpx.TimeoutException:
-        return search_fallback(query, top_k, collection, mode)
+        return search_fallback(query, top_k, collection, mode, tenant_id=tenant_id, roles=roles)
     except Exception as exc:
         return {"error": str(exc)}
 
 
-def search_fallback(query: str, top_k: int, collection: str, mode: str = "hybrid") -> dict:
+def search_fallback(
+    query: str,
+    top_k: int,
+    collection: str,
+    mode: str = "hybrid",
+    tenant_id: str | None = None,
+    roles: list[str] | None = None,
+) -> dict:
     """Fallback to search-only when LLM is unavailable or times out."""
+    payload = {"query": query, "top_k": top_k, "collection": collection, "mode": mode}
+    if tenant_id:
+        payload["tenant_id"] = tenant_id
+    if roles:
+        payload["roles"] = roles
+
     try:
         response = httpx.post(
             f"{RAG_API_URL}/search",
-            json={"query": query, "top_k": top_k, "collection": collection, "mode": mode},
+            json=payload,
             timeout=60,
         )
         if response.status_code == 200:
@@ -147,6 +180,7 @@ def search_fallback(query: str, top_k: int, collection: str, mode: str = "hybrid
                     "model": "search-only",
                     "faithfulness_score": None,
                     "verified": False,
+                    "abstained": False,
                     "generation_time_ms": 0,
                     "search_time_ms": data.get("search_time_ms", 0),
                     "total_time_ms": data.get("search_time_ms", 0),
@@ -156,14 +190,30 @@ def search_fallback(query: str, top_k: int, collection: str, mode: str = "hybrid
         return {"error": f"Fallback failed: {exc}"}
 
 
-def upload_document(file) -> dict:
-    """Upload a document to POST /upload."""
+def upload_document(file, tenant_id: str = "", allowed_roles: str = "") -> dict:
+    """Upload a document to POST /upload with optional tenant and role ACLs."""
     try:
         files = {"file": (file.name, file.getvalue(), file.type)}
-        response = httpx.post(f"{RAG_API_URL}/upload", files=files, timeout=60)
+        data = {}
+        if tenant_id.strip():
+            data["tenant_id"] = tenant_id.strip()
+        if allowed_roles.strip():
+            data["allowed_roles"] = allowed_roles.strip()
+        response = httpx.post(f"{RAG_API_URL}/upload", files=files, data=data or None, timeout=60)
         if response.status_code == 200:
             return response.json()
         return {"error": f"Upload failed: {response.status_code}"}
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+def delete_document_api(file_id: str) -> dict:
+    """Delete indexed chunks and raw file via DELETE /documents/{file_id}."""
+    try:
+        response = httpx.delete(f"{RAG_API_URL}/documents/{file_id}", timeout=30)
+        if response.status_code == 200:
+            return response.json()
+        return {"error": f"Delete failed: {response.status_code}"}
     except Exception as exc:
         return {"error": str(exc)}
 
@@ -261,6 +311,9 @@ def render_chat_message(role: str, content: str, metadata: dict | None = None):
     )
 
     if metadata:
+        if metadata.get("abstained"):
+            st.warning("Abstained: answer faithfulness fell below the configured threshold.")
+
         cols = st.columns(4)
         verified = metadata.get("verified", False)
         faithfulness = metadata.get("faithfulness_score")
@@ -312,6 +365,17 @@ def main():
         st.subheader("🤖 Generation Settings")
         temperature = st.slider("Temperature", 0.0, 1.0, 0.1, 0.05)
         verify_answer = st.checkbox("Verify answer faithfulness", value=True)
+        min_faithfulness = st.slider(
+            "Abstain below faithfulness (0 = off)",
+            0.0, 1.0, 0.0, 0.05,
+        )
+        use_reranking = st.checkbox("Enable cross-encoder reranking", value=False)
+
+        st.divider()
+
+        st.subheader("🔐 Access Scope (Optional ACL)")
+        query_tenant = st.text_input("Tenant ID", value="", key="query_tenant")
+        query_roles_raw = st.text_input("Roles (comma-separated)", value="", key="query_roles")
 
         st.divider()
 
@@ -375,6 +439,10 @@ def main():
                     collection=collection,
                     mode=search_mode,
                     verify=verify_answer,
+                    min_faithfulness=min_faithfulness if min_faithfulness > 0 else None,
+                    use_reranking=use_reranking,
+                    tenant_id=query_tenant.strip() or None,
+                    roles=_parse_roles(query_roles_raw),
                 )
 
                 if "error" in response:
@@ -389,6 +457,7 @@ def main():
                         "metadata": {
                             "faithfulness_score": response.get("faithfulness_score"),
                             "verified": response.get("verified", False),
+                            "abstained": response.get("abstained", False),
                             "search_time_ms": response.get("search_time_ms"),
                             "generation_time_ms": response.get("generation_time_ms"),
                             "total_time_ms": response.get("total_time_ms"),
@@ -405,6 +474,8 @@ def main():
 
         with col1:
             st.markdown("### Upload New Documents")
+            upload_tenant = st.text_input("Document Tenant ID (optional)", value="", key="upload_tenant")
+            upload_roles = st.text_input("Allowed Roles (comma-separated, optional)", value="", key="upload_roles")
             uploaded_files = st.file_uploader(
                 "Drop files here or click to browse",
                 type=["pdf", "docx", "txt", "md"],
@@ -424,7 +495,7 @@ def main():
 
                     for file in uploaded_files:
                         with st.spinner(f"Uploading {file.name}..."):
-                            result = upload_document(file)
+                            result = upload_document(file, upload_tenant, upload_roles)
                         step += 1
                         progress.progress(step / total_steps)
 
@@ -441,10 +512,31 @@ def main():
                                 st.warning(f"⚠️ {file.name}: {process_result['error']}")
                             else:
                                 chunks = process_result.get("chunks_created", 0)
+                                st.session_state.uploaded_docs.append({
+                                    "file_id": file_id,
+                                    "filename": file.name,
+                                    "chunks": chunks,
+                                })
                                 st.success(f"✅ {file.name} processed: {chunks} chunks indexed!")
 
                         step += 1
                         progress.progress(step / total_steps)
+
+            if st.session_state.uploaded_docs:
+                st.markdown("### Indexed This Session")
+                for doc in list(st.session_state.uploaded_docs):
+                    d_col1, d_col2 = st.columns([3, 1])
+                    d_col1.text(f"{doc['filename']} ({doc['chunks']} chunks)")
+                    if d_col2.button("Delete", key=f"del_{doc['file_id']}"):
+                        del_res = delete_document_api(doc["file_id"])
+                        if "error" in del_res:
+                            st.error(del_res["error"])
+                        else:
+                            st.session_state.uploaded_docs = [
+                                d for d in st.session_state.uploaded_docs if d["file_id"] != doc["file_id"]
+                            ]
+                            st.success(f"Deleted {doc['filename']}.")
+                            st.rerun()
 
         with col2:
             st.markdown("### Collection Info")
@@ -483,6 +575,9 @@ def main():
                     "LLM Provider": metrics.get("llm_provider", "Unknown"),
                     "LLM Model": metrics.get("llm_model", "Unknown"),
                     "Embedding Model": metrics.get("embedding_model", "Unknown"),
+                    "Reranker Ready": metrics.get("reranker_available", False),
+                    "Abstained Queries": metrics.get("abstained_total", 0),
+                    "Documents Ingested": metrics.get("ingestions_total", 0),
                     "Avg Faithfulness": f"{avg_faith:.2f}" if avg_faith is not None else "N/A",
                 })
 

@@ -61,7 +61,7 @@ class ABTester:
         use_reranking: bool = False,
         reranker=None,
         llm_provider: str = "openai",
-        llm_model: str = "gpt-3.5-turbo",
+        llm_model: str = "gpt-4o-mini",
         top_k: int = 5,
     ) -> EvalReport:
         """Run evaluation for a single variant."""
@@ -176,7 +176,7 @@ class ABTester:
         self,
         reranker=None,
         llm_provider: str = "openai",
-        llm_model: str = "gpt-3.5-turbo",
+        llm_model: str = "gpt-4o-mini",
         top_k: int = 5,
         output_path: str | None = None,
     ) -> ABTestResult:
@@ -277,15 +277,16 @@ if __name__ == "__main__":
         help="Path to save results",
     )
     parser.add_argument("--provider", default="openai")
-    parser.add_argument("--model", default="gpt-3.5-turbo")
+    parser.add_argument("--model", default="gpt-4o-mini")
+    parser.add_argument("--reranker", default="local", choices=["local", "cohere", "jina"])
     parser.add_argument("--top-k", type=int, default=5)
 
     args = parser.parse_args()
 
     # Initialize reranker
     try:
-        from reranker import CohereReranker
-        reranker = CohereReranker()
+        from reranker import create_reranker
+        reranker = create_reranker(args.reranker)
     except Exception as e:
         logger.warning(f"Could not initialize reranker: {e}")
         reranker = None
