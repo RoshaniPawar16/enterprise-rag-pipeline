@@ -45,3 +45,15 @@ jobs:
 
       - name: Run unit and API tests
         run: pytest tests/ -v -m "not slow"
+
+      - name: Run deterministic IR retrieval regression gate
+        run: |
+          python -m src.evaluation.ir_eval --output /tmp/ir_results.json
+          python -c "
+          import json
+          data = json.load(open('/tmp/ir_results.json'))
+          by_cfg = {r['config']: r for r in data['results']}
+          assert by_cfg['bm25_raw_120']['mrr_at_5'] >= 0.90, by_cfg['bm25_raw_120']
+          assert by_cfg['bm25_contextual_120']['recall_at_5'] >= 0.80, by_cfg['bm25_contextual_120']
+          print('IR regression gate passed.')
+          "

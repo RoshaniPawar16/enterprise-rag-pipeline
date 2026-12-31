@@ -32,7 +32,7 @@ import httpx
 import structlog
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings
 from tenacity import retry, stop_after_attempt, wait_exponential
@@ -256,21 +256,53 @@ class FeedbackResponse(BaseModel):
 # ============================================
 
 class MetricsTracker:
-    """In-memory tracker for query latency and faithfulness statistics."""
+    """In-memory tracker for query latency, faithfulness, ingestion, and Prometheus export."""
+
+    QUERY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+    SEARCH_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0)
 
     def __init__(self):
         self.reset()
 
     def reset(self) -> None:
         self.queries_total: int = 0
+        self.abstained_total: int = 0
+        self.ingestions_total: int = 0
+        self.ingestion_errors_total: int = 0
         self.total_response_time_ms: float = 0.0
+        self.total_search_time_ms: float = 0.0
         self.faithfulness_scores: list[float] = []
+        self._query_bucket_counts: dict[float, int] = {b: 0 for b in self.QUERY_BUCKETS}
+        self._search_bucket_counts: dict[float, int] = {b: 0 for b in self.SEARCH_BUCKETS}
 
-    def record_query(self, total_time_ms: float, faithfulness_score: float | None) -> None:
+    def record_query(
+        self,
+        total_time_ms: float,
+        faithfulness_score: float | None,
+        search_time_ms: float = 0.0,
+        abstained: bool = False,
+    ) -> None:
         self.queries_total += 1
+        if abstained:
+            self.abstained_total += 1
         self.total_response_time_ms += total_time_ms
+        self.total_search_time_ms += search_time_ms
+        total_s = total_time_ms / 1000.0
+        search_s = search_time_ms / 1000.0
+        for b in self.QUERY_BUCKETS:
+            if total_s <= b:
+                self._query_bucket_counts[b] += 1
+        for b in self.SEARCH_BUCKETS:
+            if search_s <= b:
+                self._search_bucket_counts[b] += 1
         if faithfulness_score is not None:
             self.faithfulness_scores.append(faithfulness_score)
+
+    def record_ingestion(self, success: bool = True) -> None:
+        if success:
+            self.ingestions_total += 1
+        else:
+            self.ingestion_errors_total += 1
 
     @property
     def avg_response_time_ms(self) -> float:
@@ -283,6 +315,47 @@ class MetricsTracker:
         if not self.faithfulness_scores:
             return None
         return round(sum(self.faithfulness_scores) / len(self.faithfulness_scores), 4)
+
+    def to_prometheus(self, total_chunks: int = 0) -> str:
+        """Render Prometheus text exposition format (version 0.0.4)."""
+        lines = [
+            "# HELP rag_queries_total Total number of /query requests handled.",
+            "# TYPE rag_queries_total counter",
+            f"rag_queries_total {self.queries_total}",
+            "# HELP rag_abstained_total Total number of queries abstained due to low faithfulness.",
+            "# TYPE rag_abstained_total counter",
+            f"rag_abstained_total {self.abstained_total}",
+            "# HELP rag_ingestions_total Total number of documents processed successfully.",
+            "# TYPE rag_ingestions_total counter",
+            f"rag_ingestions_total {self.ingestions_total}",
+            "# HELP rag_ingestion_errors_total Total number of failed document processing attempts.",
+            "# TYPE rag_ingestion_errors_total counter",
+            f"rag_ingestion_errors_total {self.ingestion_errors_total}",
+            "# HELP rag_indexed_chunks Total indexed chunks currently stored across Qdrant collections.",
+            "# TYPE rag_indexed_chunks gauge",
+            f"rag_indexed_chunks {total_chunks}",
+            "# HELP rag_faithfulness_score_avg Mean verified faithfulness score across verified queries.",
+            "# TYPE rag_faithfulness_score_avg gauge",
+            f"rag_faithfulness_score_avg {self.avg_faithfulness_score or 0.0}",
+            "# HELP rag_query_duration_seconds End-to-end /query latency in seconds.",
+            "# TYPE rag_query_duration_seconds histogram",
+        ]
+        for b in self.QUERY_BUCKETS:
+            lines.append(f'rag_query_duration_seconds_bucket{{le="{b}"}} {self._query_bucket_counts[b]}')
+        lines.append(f'rag_query_duration_seconds_bucket{{le="+Inf"}} {self.queries_total}')
+        lines.append(f"rag_query_duration_seconds_sum {self.total_response_time_ms / 1000.0:.6f}")
+        lines.append(f"rag_query_duration_seconds_count {self.queries_total}")
+
+        lines.extend([
+            "# HELP rag_search_duration_seconds Retrieval latency inside /query in seconds.",
+            "# TYPE rag_search_duration_seconds histogram",
+        ])
+        for b in self.SEARCH_BUCKETS:
+            lines.append(f'rag_search_duration_seconds_bucket{{le="{b}"}} {self._search_bucket_counts[b]}')
+        lines.append(f'rag_search_duration_seconds_bucket{{le="+Inf"}} {self.queries_total}')
+        lines.append(f"rag_search_duration_seconds_sum {self.total_search_time_ms / 1000.0:.6f}")
+        lines.append(f"rag_search_duration_seconds_count {self.queries_total}")
+        return "\n".join(lines) + "\n"
 
 
 metrics_tracker = MetricsTracker()
@@ -701,9 +774,12 @@ async def query(
     ]
 
     total_time_ms = (time.time() - start) * 1000
+    abstained = getattr(llm_response, "abstained", False)
     metrics_tracker.record_query(
         total_time_ms=total_time_ms,
         faithfulness_score=llm_response.faithfulness_score,
+        search_time_ms=search_time,
+        abstained=abstained,
     )
 
     return QueryResponse(
@@ -714,7 +790,7 @@ async def query(
         model=llm_response.model,
         faithfulness_score=llm_response.faithfulness_score,
         verified=llm_response.verified,
-        abstained=getattr(llm_response, "abstained", False),
+        abstained=abstained,
         search_time_ms=search_time,
         generation_time_ms=gen_time,
         total_time_ms=total_time_ms,
@@ -821,9 +897,11 @@ async def process(
     try:
         processed_doc = await asyncio.to_thread(process_document_bytes, content, filename)
     except ValueError as exc:
+        metrics_tracker.record_ingestion(success=False)
         raise HTTPException(status_code=400, detail=str(exc))
 
     if not processed_doc.pages or not processed_doc.full_text.strip():
+        metrics_tracker.record_ingestion(success=False)
         raise HTTPException(status_code=400, detail="No text extracted from document")
 
     doc_acl = _document_acl_store.get(file_id, {})
@@ -872,6 +950,7 @@ async def process(
         chunk_records,
         collection=settings.qdrant_collection,
     )
+    metrics_tracker.record_ingestion(success=True)
 
     logger.info("Document indexed", file_id=file_id, filename=filename, chunks=len(chunk_records))
 
@@ -988,12 +1067,35 @@ async def get_metrics(settings: Settings = Depends(get_settings)):
         "collections": collections_info,
         "total_chunks": total_chunks,
         "queries_total": metrics_tracker.queries_total,
+        "abstained_total": metrics_tracker.abstained_total,
+        "ingestions_total": metrics_tracker.ingestions_total,
         "avg_response_time_ms": metrics_tracker.avg_response_time_ms,
         "avg_faithfulness_score": metrics_tracker.avg_faithfulness_score,
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
         "embedding_model": settings.embedding_model,
     }
+
+
+@app.get("/metrics/prometheus", response_class=PlainTextResponse)
+async def get_prometheus_metrics():
+    """Expose runtime counters and latency histograms for Prometheus scraping."""
+    total_chunks = 0
+    if services.retriever is not None:
+        try:
+            cols = services.retriever.client.get_collections()
+            for col in cols.collections:
+                try:
+                    info = services.retriever.client.get_collection(col.name)
+                    total_chunks += getattr(info, "points_count", 0) or 0
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return PlainTextResponse(
+        content=metrics_tracker.to_prometheus(total_chunks=total_chunks),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 # ============================================

@@ -291,6 +291,16 @@ class TestQueryVerifyAndMetrics:
         assert metrics["avg_faithfulness_score"] == pytest.approx(0.91)
         assert metrics["embedding_model"] == "BAAI/bge-small-en-v1.5"
 
+        # Prometheus exposition endpoint reflects same counters and histograms
+        prom_resp = api_client.get("/metrics/prometheus")
+        assert prom_resp.status_code == 200
+        assert "text/plain" in prom_resp.headers["content-type"]
+        body = prom_resp.text
+        assert "rag_queries_total 2" in body
+        assert "rag_ingestions_total 1" in body
+        assert "rag_query_duration_seconds_count 2" in body
+        assert "rag_faithfulness_score_avg 0.91" in body
+
     def test_feedback_roundtrip(self, api_client):
         post_resp = api_client.post(
             "/feedback",

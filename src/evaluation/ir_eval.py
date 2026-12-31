@@ -25,6 +25,7 @@ import re
 import statistics
 import sys
 import time
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,7 +71,7 @@ class _OfflineTFEmbedder:
         out = np.zeros((len(texts), self._dim), dtype=np.float32)
         for i, text in enumerate(texts):
             for tok in tokenize_text(text):
-                h = abs(hash(tok)) % self._dim
+                h = zlib.crc32(tok.encode("utf-8")) % self._dim
                 out[i, h] += 1.0
             norm = np.linalg.norm(out[i])
             if norm > 0:

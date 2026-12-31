@@ -28,12 +28,12 @@ python -m src.evaluation.ir_eval --output tests/evaluation/ir_results.json
 
 | Config | Mode | Chunks | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bm25_raw_250` | sparse | 4 | 0.690 | 0.948 | 1.000 | 0.886 | 0.834 | 0.09 | 0.13 |
-| `bm25_raw_120` | sparse | 9 | 0.813 | 0.900 | 0.963 | 0.955 | 0.881 | 0.10 | 0.13 |
-| `bm25_contextual_120` | sparse | 15 | 0.667 | 0.803 | 0.840 | 0.872 | 0.829 | 0.11 | 0.15 |
-| `dense_contextual_120` | dense | 15 | 0.504 | 0.710 | 0.772 | 0.718 | 0.691 | 0.10 | 0.11 |
-| `hybrid_rrf_raw_250` | hybrid | 4 | 0.615 | 0.925 | 1.000 | 0.844 | 0.824 | 0.15 | 0.19 |
-| `hybrid_rrf_contextual_120` | hybrid | 15 | 0.508 | 0.761 | 0.799 | 0.739 | 0.713 | 0.19 | 0.24 |
+| `bm25_raw_250` | sparse | 4 | 0.690 | 0.948 | 1.000 | 0.886 | 0.834 | 0.08 | 0.12 |
+| `bm25_raw_120` | sparse | 9 | 0.813 | 0.900 | 0.963 | 0.955 | 0.880 | 0.09 | 0.12 |
+| `bm25_contextual_120` | sparse | 15 | 0.667 | 0.803 | 0.840 | 0.872 | 0.829 | 0.10 | 0.14 |
+| `dense_contextual_120` | dense | 15 | 0.453 | 0.709 | 0.778 | 0.714 | 0.678 | 0.10 | 0.12 |
+| `hybrid_rrf_raw_250` | hybrid | 4 | 0.677 | 0.967 | 1.000 | 0.881 | 0.839 | 0.14 | 0.18 |
+| `hybrid_rrf_contextual_120` | hybrid | 15 | 0.524 | 0.713 | 0.756 | 0.763 | 0.706 | 0.18 | 0.22 |
 
 ### Breakdown by Reasoning Type (`bm25_contextual_120`, 15 section-level chunks)
 
@@ -48,7 +48,7 @@ python -m src.evaluation.ir_eval --output tests/evaluation/ir_results.json
 
 1. **`Recall@5 = 1.000` on `raw_250` is a corpus-size artifact, not strong retrieval.** `company_handbook.txt` is ~650 words. At `chunk_size=250`, it splits into 4 chunks total, so `top_k=5` returns the entire file on every query. Looking at `Recall@1` (0.690 vs 0.813 at `chunk_size=120`) exposes ranking errors that `Recall@5` hides.
 2. **Why `synthesis` tops out at `Recall@5 = 0.617` on 15 section chunks:** Queries like `syn_003` require 9 separate sections. With 1 chunk per section and `top_k=5`, the mathematical ceiling for `Recall@5` is `5/9 = 0.556`. Single-shot `top_k=5` retrieval cannot solve broad synthesis queries; those require higher `top_k` or query decomposition across sub-questions.
-3. **Why offline `dense` trailed `BM25` here:** The offline dense encoder is a hashed bag-of-words proxy without learned semantics, so it dilutes BM25 in RRF (`0.799` vs `0.840`). Re-running with `--use-bge` (real `BAAI/bge-small-en-v1.5`) is required to judge true semantic-dense gain.
+3. **Why offline `dense` trailed `BM25` here:** The offline dense encoder is a hashed bag-of-words proxy (`crc32` deterministic projection) without learned semantics, so it dilutes BM25 in RRF (`0.756` vs `0.840`). Re-running with `--use-bge` (real `BAAI/bge-small-en-v1.5`) is required to judge true semantic-dense gain.
 4. **Corpus limit:** One 650-word text handbook cannot stress-test real retrieval. Next benchmark step is adding multi-document PDFs (with tables and cross-document hard negatives) and expanding the query set.
 
 ---

@@ -14,8 +14,8 @@
       "recall_at_5": 1.0,
       "mrr_at_5": 0.8861,
       "ndcg_at_5": 0.8344,
-      "p50_ms": 0.09,
-      "p95_ms": 0.125,
+      "p50_ms": 0.084,
+      "p95_ms": 0.115,
       "by_type": {
         "adversarial": {
           "count": 4,
@@ -62,8 +62,8 @@
       "recall_at_5": 0.9626,
       "mrr_at_5": 0.9548,
       "ndcg_at_5": 0.8805,
-      "p50_ms": 0.102,
-      "p95_ms": 0.134,
+      "p50_ms": 0.086,
+      "p95_ms": 0.121,
       "by_type": {
         "adversarial": {
           "count": 4,
@@ -110,8 +110,8 @@
       "recall_at_5": 0.8402,
       "mrr_at_5": 0.8724,
       "ndcg_at_5": 0.8292,
-      "p50_ms": 0.108,
-      "p95_ms": 0.151,
+      "p50_ms": 0.104,
+      "p95_ms": 0.136,
       "by_type": {
         "adversarial": {
           "count": 4,
@@ -153,45 +153,45 @@
       "num_chunks": 15,
       "cases_evaluated": 49,
       "unanswerable_cases": 1,
-      "recall_at_1": 0.5043,
-      "recall_at_3": 0.7104,
-      "recall_at_5": 0.7716,
-      "mrr_at_5": 0.7184,
-      "ndcg_at_5": 0.6911,
-      "p50_ms": 0.098,
-      "p95_ms": 0.109,
+      "recall_at_1": 0.4528,
+      "recall_at_3": 0.7088,
+      "recall_at_5": 0.7777,
+      "mrr_at_5": 0.7139,
+      "ndcg_at_5": 0.6777,
+      "p50_ms": 0.103,
+      "p95_ms": 0.118,
       "by_type": {
         "adversarial": {
           "count": 4,
           "recall_at_1": 0.375,
           "recall_at_3": 0.375,
-          "recall_at_5": 0.375,
-          "mrr_at_5": 0.5,
-          "ndcg_at_5": 0.4033
+          "recall_at_5": 0.5,
+          "mrr_at_5": 0.5625,
+          "ndcg_at_5": 0.4693
         },
         "multi_hop": {
           "count": 15,
-          "recall_at_1": 0.4667,
-          "recall_at_3": 0.7667,
-          "recall_at_5": 0.8333,
-          "mrr_at_5": 0.6278,
-          "ndcg_at_5": 0.6753
+          "recall_at_1": 0.5333,
+          "recall_at_3": 0.8,
+          "recall_at_5": 0.8667,
+          "mrr_at_5": 0.6689,
+          "ndcg_at_5": 0.7186
         },
         "simple_fact_retrieval": {
           "count": 20,
-          "recall_at_1": 0.75,
-          "recall_at_3": 0.95,
-          "recall_at_5": 1.0,
-          "mrr_at_5": 0.8542,
-          "ndcg_at_5": 0.8912
+          "recall_at_1": 0.55,
+          "recall_at_3": 0.9,
+          "recall_at_5": 0.95,
+          "mrr_at_5": 0.71,
+          "ndcg_at_5": 0.7705
         },
         "synthesis": {
           "count": 10,
-          "recall_at_1": 0.121,
-          "recall_at_3": 0.2808,
-          "recall_at_5": 0.3808,
-          "mrr_at_5": 0.67,
-          "ndcg_at_5": 0.4297
+          "recall_at_1": 0.1687,
+          "recall_at_3": 0.323,
+          "recall_at_5": 0.4106,
+          "mrr_at_5": 0.85,
+          "ndcg_at_5": 0.5138
         }
       }
     },
@@ -201,45 +201,45 @@
       "num_chunks": 4,
       "cases_evaluated": 49,
       "unanswerable_cases": 1,
-      "recall_at_1": 0.6146,
-      "recall_at_3": 0.9254,
+      "recall_at_1": 0.6772,
+      "recall_at_3": 0.9672,
       "recall_at_5": 1.0,
-      "mrr_at_5": 0.8435,
-      "ndcg_at_5": 0.8236,
-      "p50_ms": 0.151,
-      "p95_ms": 0.185,
+      "mrr_at_5": 0.881,
+      "ndcg_at_5": 0.8394,
+      "p50_ms": 0.145,
+      "p95_ms": 0.179,
       "by_type": {
         "adversarial": {
           "count": 4,
-          "recall_at_1": 0.625,
-          "recall_at_3": 0.75,
+          "recall_at_1": 0.875,
+          "recall_at_3": 1.0,
           "recall_at_5": 1.0,
-          "mrr_at_5": 0.8125,
-          "ndcg_at_5": 0.816
+          "mrr_at_5": 1.0,
+          "ndcg_at_5": 0.9033
         },
         "multi_hop": {
           "count": 15,
-          "recall_at_1": 0.6,
-          "recall_at_3": 0.9333,
+          "recall_at_1": 0.6667,
+          "recall_at_3": 1.0,
           "recall_at_5": 1.0,
-          "mrr_at_5": 0.7611,
-          "ndcg_at_5": 0.7924
+          "mrr_at_5": 0.8111,
+          "ndcg_at_5": 0.8304
         },
         "simple_fact_retrieval": {
           "count": 20,
           "recall_at_1": 0.75,
           "recall_at_3": 1.0,
           "recall_at_5": 1.0,
-          "mrr_at_5": 0.8583,
-          "ndcg_at_5": 0.8946
+          "mrr_at_5": 0.875,
+          "ndcg_at_5": 0.9077
         },
         "synthesis": {
           "count": 10,
-          "recall_at_1": 0.3617,
-          "recall_at_3": 0.8344,
+          "recall_at_1": 0.4684,
+          "recall_at_3": 0.8392,
           "recall_at_5": 1.0,
           "mrr_at_5": 0.95,
-          "ndcg_at_5": 0.7314
+          "ndcg_at_5": 0.6906
         }
       }
     },
@@ -249,45 +249,45 @@
       "num_chunks": 15,
       "cases_evaluated": 49,
       "unanswerable_cases": 1,
-      "recall_at_1": 0.5077,
-      "recall_at_3": 0.7614,
-      "recall_at_5": 0.799,
-      "mrr_at_5": 0.7388,
-      "ndcg_at_5": 0.7132,
-      "p50_ms": 0.193,
-      "p95_ms": 0.241,
+      "recall_at_1": 0.5242,
+      "recall_at_3": 0.7129,
+      "recall_at_5": 0.7561,
+      "mrr_at_5": 0.7626,
+      "ndcg_at_5": 0.7061,
+      "p50_ms": 0.182,
+      "p95_ms": 0.221,
       "by_type": {
         "adversarial": {
           "count": 4,
           "recall_at_1": 0.375,
           "recall_at_3": 0.375,
           "recall_at_5": 0.5,
-          "mrr_at_5": 0.55,
-          "ndcg_at_5": 0.4626
+          "mrr_at_5": 0.5625,
+          "ndcg_at_5": 0.4693
         },
         "multi_hop": {
           "count": 15,
-          "recall_at_1": 0.5333,
-          "recall_at_3": 0.8333,
-          "recall_at_5": 0.8667,
-          "mrr_at_5": 0.6778,
-          "ndcg_at_5": 0.7291
+          "recall_at_1": 0.6667,
+          "recall_at_3": 0.8,
+          "recall_at_5": 0.8333,
+          "mrr_at_5": 0.75,
+          "ndcg_at_5": 0.7684
         },
         "simple_fact_retrieval": {
           "count": 20,
-          "recall_at_1": 0.7,
-          "recall_at_3": 1.0,
-          "recall_at_5": 1.0,
-          "mrr_at_5": 0.825,
-          "ndcg_at_5": 0.8696
+          "recall_at_1": 0.6,
+          "recall_at_3": 0.9,
+          "recall_at_5": 0.9,
+          "mrr_at_5": 0.7333,
+          "ndcg_at_5": 0.7762
         },
         "synthesis": {
           "count": 10,
-          "recall_at_1": 0.1376,
-          "recall_at_3": 0.3308,
-          "recall_at_5": 0.4151,
-          "mrr_at_5": 0.7333,
-          "ndcg_at_5": 0.4769
+          "recall_at_1": 0.2187,
+          "recall_at_3": 0.343,
+          "recall_at_5": 0.4551,
+          "mrr_at_5": 0.92,
+          "ndcg_at_5": 0.5671
         }
       }
     }

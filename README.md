@@ -48,6 +48,7 @@ The pipeline starts from a plain retrieval loop and adds each layer only where t
 | LLM Service | `RAGService` (OpenAI `gpt-4o-mini`, Azure OpenAI, or Ollama `llama3.2:3b`) |
 | Optional Reranker | Cohere / Jina (`src/reranker.py`, mapped by candidate index) |
 | Object Storage | MinIO |
+| Monitoring (optional) | Prometheus (`/metrics/prometheus`) + Grafana dashboard (`monitoring/`) |
 
 ## Quick Start
 
@@ -88,7 +89,13 @@ docker exec -it $(docker ps -qf "name=ollama") ollama pull llama3.2:3b
 docker compose up -d
 ```
 
-Open **http://localhost:8501** (Streamlit UI) or **http://localhost:8000/docs** (FastAPI docs).
+To include Prometheus (`:9090`) and Grafana (`:3000`, provisioned `RAG Pipeline Overview` dashboard):
+
+```bash
+docker compose --profile monitoring up -d
+```
+
+Open **http://localhost:8501** (Streamlit UI), **http://localhost:8000/docs** (FastAPI docs), or **http://localhost:3000** (Grafana when `monitoring` profile is enabled).
 
 ### 4. Try with the included sample handbook
 
@@ -116,6 +123,9 @@ Open **http://localhost:8501** (Streamlit UI) or **http://localhost:8000/docs** 
 │       ├── ragas_eval.py      # LLM-judged RAGAS evaluation runner
 │       └── ab_test.py         # Baseline vs reranking A/B script
 ├── ui/app.py                  # Streamlit web interface
+├── monitoring/
+│   ├── prometheus.yml         # Scrapes /metrics/prometheus every 15s
+│   └── grafana/               # Provisioned datasource + RAG overview dashboard
 ├── scripts/
 │   ├── setup.sh               # Docker setup helper
 │   └── initialize_qdrant.py   # Qdrant collection initializer (384-dim)
@@ -155,8 +165,9 @@ curl -X POST http://localhost:8000/query \
 # Delete a document's chunks and raw file
 curl -X DELETE http://localhost:8000/documents/{file_id}
 
-# Live pipeline metrics
+# Live JSON and Prometheus metrics
 curl http://localhost:8000/metrics
+curl http://localhost:8000/metrics/prometheus
 ```
 
 ## Evaluation & Tests
@@ -167,7 +178,7 @@ Run offline unit and API tests (42 tests covering PDF table extraction, DOCX/TXT
 pytest tests/ -v -m "not slow"
 ```
 
-Run the deterministic retrieval benchmark against `tests/evaluation/test_cases.json` (no API key required):
+Run the deterministic retrieval benchmark against `tests/evaluation/test_cases.json` (no API key required; also runs as a regression gate in GitHub Actions CI):
 
 ```bash
 python -m src.evaluation.ir_eval --output tests/evaluation/ir_results.json
