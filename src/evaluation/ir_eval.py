@@ -58,6 +58,54 @@ SECTION_SPECS: list[tuple[str, str, str]] = [
 ]
 
 
+class _TransformersBGEEncoder:
+    """Direct transformers loader for BAAI/bge-small-en-v1.5 (CLS pooling + L2 norm) when sentence-transformers is absent."""
+
+    def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5"):
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+
+        self.torch = torch
+        self.device = (
+            "mps" if torch.backends.mps.is_available()
+            else "cuda" if torch.cuda.is_available()
+            else "cpu"
+        )
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModel.from_pretrained(model_name).to(self.device).eval()
+        self._dim = int(self.model.config.hidden_size)
+
+    def get_sentence_embedding_dimension(self) -> int:
+        return self._dim
+
+    def encode(self, texts, batch_size=32, show_progress_bar=False, convert_to_numpy=True):
+        all_vecs = []
+        with self.torch.inference_mode():
+            for i in range(0, len(texts), batch_size):
+                batch = list(texts[i : i + batch_size])
+                encoded = self.tokenizer(
+                    batch,
+                    padding=True,
+                    truncation=True,
+                    max_length=512,
+                    return_tensors="pt",
+                ).to(self.device)
+                out = self.model(**encoded)
+                # BGE v1.5 uses CLS token pooling followed by L2 normalization
+                cls = out.last_hidden_state[:, 0]
+                cls = self.torch.nn.functional.normalize(cls, p=2, dim=-1)
+                all_vecs.append(cls.cpu().numpy().astype(np.float32))
+        return np.vstack(all_vecs) if all_vecs else np.empty((0, self._dim), dtype=np.float32)
+
+
+def _load_bge_encoder(model_name: str = "BAAI/bge-small-en-v1.5"):
+    try:
+        from sentence_transformers import SentenceTransformer
+        return SentenceTransformer(model_name)
+    except ImportError:
+        return _TransformersBGEEncoder(model_name)
+
+
 class _OfflineTFEmbedder:
     """Fast local dense vector encoder (hashed bag-of-words cosine) when torch is absent."""
 
@@ -326,8 +374,7 @@ def main():
         test_cases = json.load(f)["test_cases"]
 
     if args.use_bge:
-        from sentence_transformers import SentenceTransformer
-        dense_model = SentenceTransformer("BAAI/bge-small-en-v1.5")
+        dense_model = _load_bge_encoder("BAAI/bge-small-en-v1.5")
         dense_label = "BAAI/bge-small-en-v1.5"
     else:
         dense_model = _OfflineTFEmbedder(dim=384)

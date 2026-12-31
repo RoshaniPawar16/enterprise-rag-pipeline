@@ -16,46 +16,47 @@ This report separates the two. Retrieval is measured directly with deterministic
 
 ---
 
-## 1. Deterministic Retrieval Benchmark (Verified)
+## 1. Deterministic Retrieval Benchmark — Real `BAAI/bge-small-en-v1.5` (Verified on MPS)
 
-Measured offline via:
+Measured with real `BAAI/bge-small-en-v1.5` (384-dim CLS-pooled, L2-normalized dense vectors on Apple Silicon MPS) and `BM25Okapi` via:
 
 ```bash
-python -m src.evaluation.ir_eval --output tests/evaluation/ir_results.json
+python -m src.evaluation.ir_eval --use-bge --output tests/evaluation/ir_results_bge.json
 ```
 
-*Note on encoder:* These offline runs use real `BM25Okapi` for sparse retrieval and a deterministic 384-dim hashed bag-of-words cosine encoder for the offline dense column (`--use-bge` switches to `BAAI/bge-small-en-v1.5` when `torch` and `sentence-transformers` are installed). All numbers below come from `tests/evaluation/ir_results.json` across the 49 cases that have required sections.
+All numbers below come directly from `tests/evaluation/ir_results_bge.json` across the 49 queries with required sections. (GitHub Actions CI also runs the offline `BM25` subset as a fast regression gate via `tests/evaluation/ir_results.json`.)
 
 | Config | Mode | Chunks | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bm25_raw_250` | sparse | 4 | 0.690 | 0.948 | 1.000 | 0.886 | 0.834 | 0.08 | 0.12 |
-| `bm25_raw_120` | sparse | 9 | 0.813 | 0.900 | 0.963 | 0.955 | 0.880 | 0.09 | 0.12 |
-| `bm25_contextual_120` | sparse | 15 | 0.667 | 0.803 | 0.840 | 0.872 | 0.829 | 0.10 | 0.14 |
-| `dense_contextual_120` | dense | 15 | 0.453 | 0.709 | 0.778 | 0.714 | 0.678 | 0.10 | 0.12 |
-| `hybrid_rrf_raw_250` | hybrid | 4 | 0.677 | 0.967 | 1.000 | 0.881 | 0.839 | 0.14 | 0.18 |
-| `hybrid_rrf_contextual_120` | hybrid | 15 | 0.524 | 0.713 | 0.756 | 0.763 | 0.706 | 0.18 | 0.22 |
+| `bm25_raw_250` | sparse | 4 | 0.690 | 0.948 | 1.000 | 0.886 | 0.834 | 0.10 | 0.17 |
+| `bm25_raw_120` | sparse | 9 | 0.813 | 0.900 | 0.963 | 0.955 | 0.881 | 0.10 | 0.13 |
+| `bm25_contextual_120` | sparse | 15 | 0.667 | 0.803 | 0.840 | 0.872 | 0.829 | 0.10 | 0.13 |
+| `dense_contextual_120` | dense (`bge-small`) | 15 | **0.769** | **0.853** | 0.891 | **0.949** | **0.900** | 10.96 | 56.45 |
+| `hybrid_rrf_raw_250` | hybrid (`bge-small` + BM25) | 4 | 0.779 | 0.996 | 1.000 | 0.949 | 0.884 | 11.07 | 12.72 |
+| `hybrid_rrf_contextual_120` | hybrid (`bge-small` + BM25) | 15 | 0.728 | 0.851 | **0.902** | 0.922 | 0.887 | 10.98 | 12.21 |
 
-### Breakdown by Reasoning Type (`bm25_contextual_120`, 15 section-level chunks)
+### Breakdown by Reasoning Type (15 Section-Level Chunks: BM25 vs BGE-small vs Hybrid RRF)
 
-| Reasoning Type | Cases | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 |
-|---|---:|---:|---:|---:|---:|---:|
-| `simple_fact_retrieval` | 20 | 0.900 | 0.900 | 0.900 | 0.900 | 0.900 |
-| `multi_hop` | 15 | 0.767 | 0.900 | 0.900 | 0.867 | 0.868 |
-| `synthesis` | 10 | 0.169 | 0.485 | 0.617 | 0.875 | 0.672 |
-| `adversarial` (grounded) | 4 | 0.375 | 0.750 | 0.875 | 0.750 | 0.724 |
+| Reasoning Type | Cases | BM25 R@5 / MRR@5 | BGE-small Dense R@5 / MRR@5 | Hybrid RRF R@5 / MRR@5 |
+|---|---:|---:|---:|---:|
+| `simple_fact_retrieval` | 20 | 0.900 / 0.900 | 1.000 / 0.975 | 1.000 / 0.942 |
+| `multi_hop` | 15 | 0.900 / 0.867 | 0.933 / 0.933 | 0.933 / 0.889 |
+| `synthesis` | 10 | 0.617 / 0.875 | 0.617 / 0.900 | **0.671** / 0.900 |
+| `adversarial` (grounded) | 4 | 0.875 / 0.750 | 0.875 / 1.000 | 0.875 / 1.000 |
 
 ### What These Numbers Actually Show (Strict Reading)
 
-1. **`Recall@5 = 1.000` on `raw_250` is a corpus-size artifact, not strong retrieval.** `company_handbook.txt` is ~650 words. At `chunk_size=250`, it splits into 4 chunks total, so `top_k=5` returns the entire file on every query. Looking at `Recall@1` (0.690 vs 0.813 at `chunk_size=120`) exposes ranking errors that `Recall@5` hides.
-2. **Why `synthesis` tops out at `Recall@5 = 0.617` on 15 section chunks:** Queries like `syn_003` require 9 separate sections. With 1 chunk per section and `top_k=5`, the mathematical ceiling for `Recall@5` is `5/9 = 0.556`. Single-shot `top_k=5` retrieval cannot solve broad synthesis queries; those require higher `top_k` or query decomposition across sub-questions.
-3. **Why offline `dense` trailed `BM25` here:** The offline dense encoder is a hashed bag-of-words proxy (`crc32` deterministic projection) without learned semantics, so it dilutes BM25 in RRF (`0.756` vs `0.840`). Re-running with `--use-bge` (real `BAAI/bge-small-en-v1.5`) is required to judge true semantic-dense gain.
-4. **Corpus limit:** One 650-word text handbook cannot stress-test real retrieval. Next benchmark step is adding multi-document PDFs (with tables and cross-document hard negatives) and expanding the query set.
+1. **`Recall@5 = 1.000` on `raw_250` is a corpus-size artifact.** `company_handbook.txt` is ~650 words. At `chunk_size=250`, it splits into 4 chunks total, so `top_k=5` returns the entire file on every query. Looking at `Recall@1` (`0.690` BM25 vs `0.779` Hybrid RRF) exposes ranking errors that `Recall@5` hides.
+2. **Real dense embeddings beat BM25 cleanly on paraphrased and adversarial queries.** On the 15 section-level chunks, `BAAI/bge-small-en-v1.5` raised `simple_fact_retrieval` `Recall@5` from `0.900 -> 1.000`, raised `adversarial` `MRR@5` from `0.750 -> 1.000`, and raised overall `Recall@1` from `0.667 -> 0.769` (`~11 ms` p50 query encode latency on MPS vs `0.10 ms` for BM25).
+3. **Where Hybrid RRF beats both single retrievers:** On broad `synthesis` queries (needing 3–9 sections), `hybrid_rrf_contextual_120` reached the highest overall `Recall@5` (`0.902`) and highest `synthesis` `Recall@5` (`0.671` vs `0.617` for BM25 alone and `0.617` for BGE alone).
+4. **Why `synthesis` still stops at `0.671`:** Queries like `syn_003` require 9 separate sections. With 1 chunk per section and `top_k=5`, the mathematical ceiling for `Recall@5` is `5/9 = 0.556`. Single-shot `top_k=5` retrieval cannot cover broad synthesis questions; those need higher `top_k` or sub-query decomposition.
+5. **Corpus limit:** One 650-word handbook still cannot stress-test large-scale retrieval. Next step is adding multi-document PDFs with tables and cross-document distractors.
 
 ---
 
-## 2. LLM-Judged Generation (RAGAS) — Pending External API Run
+## 2. LLM-Judged Generation (RAGAS) — Pending External API / Local LLM Run
 
-> **Status:** Not run yet. Requires `OPENAI_API_KEY` (or local Ollama) plus `ragas` installed. `src/evaluation/ragas_eval.py` intentionally raises an error if `ragas` is missing instead of silently substituting word-overlap numbers.
+> **Status:** Not run yet. Requires `OPENAI_API_KEY` (or a running local Ollama instance) plus `ragas` installed. `src/evaluation/ragas_eval.py` intentionally raises an error if `ragas` is missing instead of silently substituting word-overlap numbers.
 
 ```bash
 docker compose up qdrant -d
@@ -82,22 +83,23 @@ python -m src.evaluation.ragas_eval \
 
 | Issue Found | Fix Applied | Verification |
 |---|---|---|
-| PDF tables extracted but omitted from indexed page text | `PDFProcessor._process_page` now appends Markdown tables to `page.text` | `tests/test_document_processor.py` |
+| PDF tables extracted but omitted from indexed page text | `PDFProcessor._process_page` appends Markdown tables to `page.text` | `tests/test_document_processor.py` |
 | BM25 cache had no thread lock and ignored Qdrant sparse storage | Added `RLock`, wired sparse vectors on upsert, added `native_hybrid_search` | `tests/test_retriever.py` |
 | No retrieval-time tenant/role filtering or document deletion | Added `tenant_id` / `roles` filters on `/search` & `/query` + `DELETE /documents/{file_id}` | `tests/test_api.py` |
 | Reranker mapped results by text string (dropped duplicate texts) | Switched to index mapping via `rerank_with_scores` | `src/api/main.py`, `src/evaluation/ragas_eval.py` |
 | Same model self-graded faithfulness and ignored low scores | Added `verifier_backend`, XML `<document>` isolation, and `min_faithfulness` abstention | `tests/test_llm_service.py` |
+| Metrics existed only in RAM with no scraping endpoint | Added `GET /metrics/prometheus` + optional Prometheus/Grafana compose profile | `tests/test_api.py`, `monitoring/` |
 
 ---
 
 ## How to Run
 
-### Deterministic IR Benchmark (Offline)
+### Deterministic IR Benchmark (Offline — Runs in CI)
 ```bash
 python -m src.evaluation.ir_eval --output tests/evaluation/ir_results.json
 ```
 
-### Deterministic IR Benchmark with Real BGE Dense Embeddings
+### Deterministic IR Benchmark with Real `BAAI/bge-small-en-v1.5`
 ```bash
 python -m src.evaluation.ir_eval --use-bge --output tests/evaluation/ir_results_bge.json
 ```

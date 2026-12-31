@@ -1,0 +1,295 @@
+{
+  "source_document": "sample_data/company_handbook.txt",
+  "test_cases": "tests/evaluation/test_cases.json",
+  "dense_encoder": "BAAI/bge-small-en-v1.5",
+  "results": [
+    {
+      "config": "bm25_raw_250",
+      "mode": "sparse",
+      "num_chunks": 4,
+      "cases_evaluated": 49,
+      "unanswerable_cases": 1,
+      "recall_at_1": 0.6897,
+      "recall_at_3": 0.9481,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 0.8861,
+      "ndcg_at_5": 0.8344,
+      "p50_ms": 0.097,
+      "p95_ms": 0.169,
+      "by_type": {
+        "adversarial": {
+          "count": 4,
+          "recall_at_1": 0.625,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.875,
+          "ndcg_at_5": 0.811
+        },
+        "multi_hop": {
+          "count": 15,
+          "recall_at_1": 0.6667,
+          "recall_at_3": 0.9333,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.8167,
+          "ndcg_at_5": 0.812
+        },
+        "simple_fact_retrieval": {
+          "count": 20,
+          "recall_at_1": 0.8,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.8833,
+          "ndcg_at_5": 0.9131
+        },
+        "synthesis": {
+          "count": 10,
+          "recall_at_1": 0.5295,
+          "recall_at_3": 0.8459,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0,
+          "ndcg_at_5": 0.72
+        }
+      }
+    },
+    {
+      "config": "bm25_raw_120",
+      "mode": "sparse",
+      "num_chunks": 9,
+      "cases_evaluated": 49,
+      "unanswerable_cases": 1,
+      "recall_at_1": 0.8131,
+      "recall_at_3": 0.9,
+      "recall_at_5": 0.9626,
+      "mrr_at_5": 0.9548,
+      "ndcg_at_5": 0.8805,
+      "p50_ms": 0.102,
+      "p95_ms": 0.133,
+      "by_type": {
+        "adversarial": {
+          "count": 4,
+          "recall_at_1": 0.625,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.8333,
+          "ndcg_at_5": 0.7582
+        },
+        "multi_hop": {
+          "count": 15,
+          "recall_at_1": 0.9,
+          "recall_at_3": 0.9333,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9467,
+          "ndcg_at_5": 0.9333
+        },
+        "simple_fact_retrieval": {
+          "count": 20,
+          "recall_at_1": 0.95,
+          "recall_at_3": 0.95,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9625,
+          "ndcg_at_5": 0.9715
+        },
+        "synthesis": {
+          "count": 10,
+          "recall_at_1": 0.4841,
+          "recall_at_3": 0.7102,
+          "recall_at_5": 0.8168,
+          "mrr_at_5": 1.0,
+          "ndcg_at_5": 0.6681
+        }
+      }
+    },
+    {
+      "config": "bm25_contextual_120",
+      "mode": "sparse",
+      "num_chunks": 15,
+      "cases_evaluated": 49,
+      "unanswerable_cases": 1,
+      "recall_at_1": 0.6671,
+      "recall_at_3": 0.8031,
+      "recall_at_5": 0.8402,
+      "mrr_at_5": 0.8724,
+      "ndcg_at_5": 0.8292,
+      "p50_ms": 0.1,
+      "p95_ms": 0.133,
+      "by_type": {
+        "adversarial": {
+          "count": 4,
+          "recall_at_1": 0.375,
+          "recall_at_3": 0.75,
+          "recall_at_5": 0.875,
+          "mrr_at_5": 0.75,
+          "ndcg_at_5": 0.7237
+        },
+        "multi_hop": {
+          "count": 15,
+          "recall_at_1": 0.7667,
+          "recall_at_3": 0.9,
+          "recall_at_5": 0.9,
+          "mrr_at_5": 0.8667,
+          "ndcg_at_5": 0.8679
+        },
+        "simple_fact_retrieval": {
+          "count": 20,
+          "recall_at_1": 0.9,
+          "recall_at_3": 0.9,
+          "recall_at_5": 0.9,
+          "mrr_at_5": 0.9,
+          "ndcg_at_5": 0.9
+        },
+        "synthesis": {
+          "count": 10,
+          "recall_at_1": 0.1687,
+          "recall_at_3": 0.4851,
+          "recall_at_5": 0.6171,
+          "mrr_at_5": 0.875,
+          "ndcg_at_5": 0.672
+        }
+      }
+    },
+    {
+      "config": "dense_contextual_120",
+      "mode": "dense",
+      "num_chunks": 15,
+      "cases_evaluated": 49,
+      "unanswerable_cases": 1,
+      "recall_at_1": 0.7689,
+      "recall_at_3": 0.8534,
+      "recall_at_5": 0.8913,
+      "mrr_at_5": 0.949,
+      "ndcg_at_5": 0.8998,
+      "p50_ms": 10.959,
+      "p95_ms": 56.445,
+      "by_type": {
+        "adversarial": {
+          "count": 4,
+          "recall_at_1": 0.75,
+          "recall_at_3": 0.75,
+          "recall_at_5": 0.875,
+          "mrr_at_5": 1.0,
+          "ndcg_at_5": 0.8726
+        },
+        "multi_hop": {
+          "count": 15,
+          "recall_at_1": 0.9,
+          "recall_at_3": 0.9333,
+          "recall_at_5": 0.9333,
+          "mrr_at_5": 0.9333,
+          "ndcg_at_5": 0.928
+        },
+        "simple_fact_retrieval": {
+          "count": 20,
+          "recall_at_1": 0.95,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.975,
+          "ndcg_at_5": 0.9815
+        },
+        "synthesis": {
+          "count": 10,
+          "recall_at_1": 0.2178,
+          "recall_at_3": 0.4819,
+          "recall_at_5": 0.6173,
+          "mrr_at_5": 0.9,
+          "ndcg_at_5": 0.7048
+        }
+      }
+    },
+    {
+      "config": "hybrid_rrf_raw_250",
+      "mode": "hybrid",
+      "num_chunks": 4,
+      "cases_evaluated": 49,
+      "unanswerable_cases": 1,
+      "recall_at_1": 0.7793,
+      "recall_at_3": 0.9955,
+      "recall_at_5": 1.0,
+      "mrr_at_5": 0.949,
+      "ndcg_at_5": 0.8844,
+      "p50_ms": 11.072,
+      "p95_ms": 12.719,
+      "by_type": {
+        "adversarial": {
+          "count": 4,
+          "recall_at_1": 0.625,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.875,
+          "ndcg_at_5": 0.7909
+        },
+        "multi_hop": {
+          "count": 15,
+          "recall_at_1": 0.8667,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9333,
+          "ndcg_at_5": 0.8992
+        },
+        "simple_fact_retrieval": {
+          "count": 20,
+          "recall_at_1": 0.9,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.95,
+          "ndcg_at_5": 0.9631
+        },
+        "synthesis": {
+          "count": 10,
+          "recall_at_1": 0.4686,
+          "recall_at_3": 0.9778,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0,
+          "ndcg_at_5": 0.7421
+        }
+      }
+    },
+    {
+      "config": "hybrid_rrf_contextual_120",
+      "mode": "hybrid",
+      "num_chunks": 15,
+      "cases_evaluated": 49,
+      "unanswerable_cases": 1,
+      "recall_at_1": 0.7276,
+      "recall_at_3": 0.8512,
+      "recall_at_5": 0.9022,
+      "mrr_at_5": 0.9218,
+      "ndcg_at_5": 0.8869,
+      "p50_ms": 10.978,
+      "p95_ms": 12.208,
+      "by_type": {
+        "adversarial": {
+          "count": 4,
+          "recall_at_1": 0.75,
+          "recall_at_3": 0.75,
+          "recall_at_5": 0.875,
+          "mrr_at_5": 1.0,
+          "ndcg_at_5": 0.8726
+        },
+        "multi_hop": {
+          "count": 15,
+          "recall_at_1": 0.8333,
+          "recall_at_3": 0.9333,
+          "recall_at_5": 0.9333,
+          "mrr_at_5": 0.8889,
+          "ndcg_at_5": 0.9
+        },
+        "simple_fact_retrieval": {
+          "count": 20,
+          "recall_at_1": 0.9,
+          "recall_at_3": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9417,
+          "ndcg_at_5": 0.9565
+        },
+        "synthesis": {
+          "count": 10,
+          "recall_at_1": 0.2154,
+          "recall_at_3": 0.4708,
+          "recall_at_5": 0.6706,
+          "mrr_at_5": 0.9,
+          "ndcg_at_5": 0.7337
+        }
+      }
+    }
+  ]
+}
