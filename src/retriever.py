@@ -8,6 +8,7 @@ Combines:
 """
 
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -129,14 +130,15 @@ class HybridRetriever:
         )
         self.embedder = embedder or HybridEmbedder(model_name=embedding_model)
 
-        # Per-collection BM25 corpus cache:
+        # Per-collection BM25 corpus cache protected by an RLock for multi-threaded API access:
         # _bm25_docs[collection] = {doc_id: {"id", "text", "metadata", "tokens"}}
         # _bm25_indices[collection] = (ordered_doc_ids, BM25Okapi)
+        self._bm25_lock = threading.RLock()
         self._bm25_docs: dict[str, dict[str, dict[str, Any]]] = {}
         self._bm25_indices: dict[str, tuple[list[str], BM25Okapi]] = {}
 
     def ensure_collection(self, collection_name: str | None = None) -> None:
-        """Ensure the Qdrant collection exists with the embedder's dense dimension."""
+        """Ensure the Qdrant collection exists with dense + native sparse vector configs."""
         collection = collection_name or self.collection_name
         try:
             self.client.get_collection(collection)
@@ -146,15 +148,25 @@ class HybridRetriever:
                 collection=collection,
                 dimension=self.embedder.dimension,
             )
-            self.client.create_collection(
-                collection_name=collection,
-                vectors_config={
-                    "dense": models.VectorParams(
-                        size=self.embedder.dimension,
-                        distance=models.Distance.COSINE,
-                    )
-                },
-            )
+            vectors_config = {
+                "dense": models.VectorParams(
+                    size=self.embedder.dimension,
+                    distance=models.Distance.COSINE,
+                )
+            }
+            sparse_config = {"sparse": models.SparseVectorParams()}
+            try:
+                self.client.create_collection(
+                    collection_name=collection,
+                    vectors_config=vectors_config,
+                    sparse_vectors_config=sparse_config,
+                )
+            except TypeError:
+                # Lightweight test doubles may only accept vectors_config
+                self.client.create_collection(
+                    collection_name=collection,
+                    vectors_config=vectors_config,
+                )
 
     def index_bm25_documents(
         self,
@@ -168,25 +180,63 @@ class HybridRetriever:
         Each dict must contain ``id`` and ``text``, and may contain ``metadata``.
         """
         collection = collection or self.collection_name
-        if replace or collection not in self._bm25_docs:
-            self._bm25_docs[collection] = {}
+        with self._bm25_lock:
+            if replace or collection not in self._bm25_docs:
+                self._bm25_docs[collection] = {}
 
-        corpus_map = self._bm25_docs[collection]
-        for doc in documents:
-            doc_id = str(doc["id"])
-            text = str(doc.get("text", ""))
-            metadata = dict(doc.get("metadata", {}))
-            if "text" not in metadata:
-                metadata["text"] = text
-            corpus_map[doc_id] = {
-                "id": doc_id,
-                "text": text,
-                "metadata": metadata,
-                "tokens": tokenize_text(text),
-            }
+            corpus_map = self._bm25_docs[collection]
+            for doc in documents:
+                doc_id = str(doc["id"])
+                text = str(doc.get("text", ""))
+                metadata = dict(doc.get("metadata", {}))
+                if "text" not in metadata:
+                    metadata["text"] = text
+                corpus_map[doc_id] = {
+                    "id": doc_id,
+                    "text": text,
+                    "metadata": metadata,
+                    "tokens": tokenize_text(text),
+                }
 
-        self._rebuild_bm25_index(collection)
-        return len(corpus_map)
+            self._rebuild_bm25_index(collection)
+            return len(corpus_map)
+
+    def delete_document(
+        self,
+        file_id: str,
+        collection: str | None = None,
+    ) -> int:
+        """
+        Delete all indexed chunks belonging to ``file_id`` from Qdrant and the
+        in-memory BM25 cache. Returns number of BM25 chunks removed.
+        """
+        collection = collection or self.collection_name
+        qdrant_filter = self._build_filter({"file_id": file_id})
+        if qdrant_filter is not None and hasattr(self.client, "delete"):
+            try:
+                self.client.delete(
+                    collection_name=collection,
+                    points_selector=models.FilterSelector(filter=qdrant_filter),
+                )
+            except Exception as exc:
+                logger.warning("Qdrant delete failed", file_id=file_id, error=str(exc))
+
+        removed = 0
+        with self._bm25_lock:
+            corpus_map = self._bm25_docs.get(collection)
+            if corpus_map is not None:
+                to_delete = [
+                    doc_id
+                    for doc_id, doc in corpus_map.items()
+                    if doc["metadata"].get("file_id") == file_id
+                ]
+                for doc_id in to_delete:
+                    del corpus_map[doc_id]
+                removed = len(to_delete)
+                if removed:
+                    self._rebuild_bm25_index(collection)
+
+        return removed
 
     def _rebuild_bm25_index(self, collection: str) -> None:
         """Rebuild the BM25Okapi index from the cached documents of a collection."""
@@ -201,8 +251,9 @@ class HybridRetriever:
 
     def _ensure_bm25_index(self, collection: str) -> None:
         """Hydrate BM25 index from Qdrant payloads if not yet cached for collection."""
-        if collection in self._bm25_docs:
-            return
+        with self._bm25_lock:
+            if collection in self._bm25_docs:
+                return
 
         hydrated: list[dict[str, Any]] = []
         offset = None
@@ -233,7 +284,8 @@ class HybridRetriever:
                 collection=collection,
                 error=str(exc),
             )
-            self._bm25_docs[collection] = {}
+            with self._bm25_lock:
+                self._bm25_docs[collection] = {}
             return
 
         self.index_bm25_documents(hydrated, collection=collection, replace=True)
@@ -242,6 +294,20 @@ class HybridRetriever:
             collection=collection,
             documents=len(hydrated),
         )
+
+    @staticmethod
+    def build_acl_filters(
+        filters: dict | None = None,
+        tenant_id: str | None = None,
+        roles: list[str] | None = None,
+    ) -> dict | None:
+        """Merge caller metadata filters with retrieval-time tenant/RBAC ACLs."""
+        merged = dict(filters or {})
+        if tenant_id is not None:
+            merged["tenant_id"] = tenant_id
+        if roles is not None:
+            merged["allowed_roles"] = list(roles)
+        return merged or None
 
     def search(
         self,
@@ -357,22 +423,23 @@ class HybridRetriever:
             return []
 
         self._ensure_bm25_index(collection)
-        if collection not in self._bm25_indices:
-            return []
+        with self._bm25_lock:
+            if collection not in self._bm25_indices:
+                return []
 
-        doc_ids, bm25 = self._bm25_indices[collection]
-        corpus_map = self._bm25_docs[collection]
-        scores = bm25.get_scores(query_tokens)
+            doc_ids, bm25 = self._bm25_indices[collection]
+            corpus_map = self._bm25_docs[collection]
+            scores = bm25.get_scores(query_tokens)
 
-        scored: list[tuple[float, dict[str, Any]]] = []
-        for doc_id, raw_score in zip(doc_ids, scores):
-            score = float(raw_score)
-            if score <= 0.0:
-                continue
-            doc = corpus_map[doc_id]
-            if filters and not self._matches_filters(doc["metadata"], filters):
-                continue
-            scored.append((score, doc))
+            scored: list[tuple[float, dict[str, Any]]] = []
+            for doc_id, raw_score in zip(doc_ids, scores):
+                score = float(raw_score)
+                if score <= 0.0:
+                    continue
+                doc = corpus_map[doc_id]
+                if filters and not self._matches_filters(doc["metadata"], filters):
+                    continue
+                scored.append((score, doc))
 
         scored.sort(key=lambda item: item[0], reverse=True)
 
@@ -464,9 +531,62 @@ class HybridRetriever:
         fused_pairs.sort(key=lambda item: item[0], reverse=True)
         return [result for _, result in fused_pairs]
 
+    def native_hybrid_search(
+        self,
+        query: str,
+        top_k: int = 10,
+        collection: str | None = None,
+        filters: dict | None = None,
+    ) -> list[SearchResult]:
+        """
+        Server-side Qdrant hybrid search (dense + stored sparse vectors fused via
+        Qdrant Prefetch + Fusion.RRF). Avoids loading the corpus into Python RAM.
+        """
+        collection = collection or self.collection_name
+        query_embedding = self.embedder.embed_query(query)
+        qdrant_filter = self._build_filter(filters) if filters else None
+        fetch_k = min(max(top_k * 3, 10), 100)
+
+        sparse_vec = models.SparseVector(
+            indices=query_embedding.sparse.indices,
+            values=query_embedding.sparse.values,
+        )
+
+        points = self.client.query_points(
+            collection_name=collection,
+            prefetch=[
+                models.Prefetch(
+                    query=query_embedding.dense.to_list(),
+                    using="dense",
+                    filter=qdrant_filter,
+                    limit=fetch_k,
+                ),
+                models.Prefetch(
+                    query=sparse_vec,
+                    using="sparse",
+                    filter=qdrant_filter,
+                    limit=fetch_k,
+                ),
+            ],
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            limit=top_k,
+            with_payload=True,
+        ).points
+
+        return [
+            SearchResult(
+                id=str(p.id),
+                text=(p.payload or {}).get("text", ""),
+                score=float(p.score),
+                metadata=dict(p.payload or {}),
+                rrf_score=float(p.score),
+            )
+            for p in points
+        ]
+
     @staticmethod
     def _matches_filters(metadata: dict[str, Any], filters: dict[str, Any]) -> bool:
-        """Evaluate Qdrant-style dict filters locally for BM25 candidates."""
+        """Evaluate Qdrant-style dict filters locally for BM25 candidates (including list-valued ACL fields)."""
         for key, expected in filters.items():
             actual = metadata.get(key)
             if isinstance(expected, dict):
@@ -474,13 +594,23 @@ class HybridRetriever:
                     return False
                 if "lte" in expected and (actual is None or actual > expected["lte"]):
                     return False
-                if "match" in expected and actual != expected["match"]:
-                    return False
+                if "match" in expected:
+                    if isinstance(actual, list):
+                        if expected["match"] not in actual:
+                            return False
+                    elif actual != expected["match"]:
+                        return False
             elif isinstance(expected, list):
-                if actual not in expected:
+                if isinstance(actual, list):
+                    if not (set(actual) & set(expected)):
+                        return False
+                elif actual not in expected:
                     return False
             else:
-                if actual != expected:
+                if isinstance(actual, list):
+                    if expected not in actual:
+                        return False
+                elif actual != expected:
                     return False
         return True
 
@@ -550,10 +680,17 @@ class HybridRetriever:
                 "text": doc["text"],
                 **doc.get("metadata", {}),
             }
+            vector_payload: dict[str, Any] = {
+                "dense": embedding.dense.to_list(),
+                "sparse": models.SparseVector(
+                    indices=embedding.sparse.indices,
+                    values=embedding.sparse.values,
+                ),
+            }
             points.append(
                 models.PointStruct(
                     id=point_id,
-                    vector={"dense": embedding.dense.to_list()},
+                    vector=vector_payload,
                     payload=payload,
                 )
             )

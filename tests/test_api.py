@@ -190,6 +190,65 @@ class TestIngestionEndpoints:
         resp = api_client.post("/process/does-not-exist")
         assert resp.status_code == 404
 
+    def test_acl_filters_isolate_tenants_and_roles_and_delete_removes_chunks(self, api_client):
+        up_hr = api_client.post(
+            "/upload",
+            files={"file": ("hr_secret.txt", b"Executive bonus pool is 15 percent.", "text/plain")},
+            data={"tenant_id": "acme", "allowed_roles": "hr,exec"},
+        )
+        assert up_hr.status_code == 200
+        hr_id = up_hr.json()["file_id"]
+        assert api_client.post(f"/process/{hr_id}").status_code == 200
+
+        up_eng = api_client.post(
+            "/upload",
+            files={"file": ("eng_doc.txt", b"Build server uses port 9443.", "text/plain")},
+            data={"tenant_id": "acme", "allowed_roles": "engineering"},
+        )
+        eng_id = up_eng.json()["file_id"]
+        assert api_client.post(f"/process/{eng_id}").status_code == 200
+
+        # Engineering caller cannot see HR-only chunk in dense or sparse search
+        for mode in ("hybrid", "dense", "sparse"):
+            blocked = api_client.post(
+                "/search",
+                json={
+                    "query": "Executive bonus pool",
+                    "top_k": 5,
+                    "mode": mode,
+                    "tenant_id": "acme",
+                    "roles": ["engineering"],
+                },
+            )
+            assert blocked.status_code == 200
+            assert all(r["source_file"] != "hr_secret.txt" for r in blocked.json()["results"])
+
+        # HR caller CAN retrieve HR chunk
+        allowed = api_client.post(
+            "/search",
+            json={
+                "query": "Executive bonus pool",
+                "top_k": 5,
+                "mode": "hybrid",
+                "tenant_id": "acme",
+                "roles": ["hr"],
+            },
+        )
+        assert allowed.status_code == 200
+        assert any(r["source_file"] == "hr_secret.txt" for r in allowed.json()["results"])
+
+        # Delete removes chunks from both Qdrant and BM25
+        del_resp = api_client.delete(f"/documents/{hr_id}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["chunks_removed"] >= 1
+        assert del_resp.json()["objects_removed"] == 1
+
+        after_del = api_client.post(
+            "/search",
+            json={"query": "Executive bonus pool", "top_k": 5, "mode": "sparse", "tenant_id": "acme", "roles": ["hr"]},
+        )
+        assert after_del.json()["results"] == []
+
 
 class TestQueryVerifyAndMetrics:
     def test_query_wires_verify_flag_and_updates_metrics(self, api_client):

@@ -139,6 +139,33 @@ class TestRAGService:
         assert resp_err.verified is False
         assert resp_err.faithfulness_score is None
 
+    def test_abstains_when_below_min_faithfulness_and_uses_separate_verifier(self, sample_sources):
+        gen_backend = MockLLMBackend(
+            answer="Employees get 90 days of leave [Source 1].",
+            verification_response='{"score": 0.99}',  # should NOT be called
+        )
+        judge_backend = MockLLMBackend(
+            answer="unused",
+            verification_response='```json\n{"score": 0.15, "meta": {"ok": false}}\n```',
+        )
+        service = RAGService(
+            provider=LLMProvider.OPENAI,
+            backend=gen_backend,
+            verifier_backend=judge_backend,
+            min_faithfulness=0.6,
+        )
+
+        resp = service.generate(query="How much leave?", sources=sample_sources, verify=True)
+        assert len(gen_backend.calls) == 1
+        assert len(judge_backend.calls) == 1
+        assert resp.verified is True
+        assert resp.faithfulness_score == pytest.approx(0.15)
+        assert resp.abstained is True
+        assert resp.citations == []
+        assert "cannot verify" in resp.answer.lower()
+        assert '<document id="1"' in gen_backend.calls[0]
+        assert "untrusted data" in gen_backend.calls[0].lower()
+
     def test_stream_generate(self, sample_sources):
         backend = MockLLMBackend(
             answer="Twenty five days [Source 1].",

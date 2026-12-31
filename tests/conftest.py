@@ -54,7 +54,7 @@ class InMemoryQdrantClient:
             status="green",
         )
 
-    def create_collection(self, collection_name: str, vectors_config=None):
+    def create_collection(self, collection_name: str, vectors_config=None, sparse_vectors_config=None):
         self.collections.setdefault(collection_name, {})
 
     def get_collections(self):
@@ -65,12 +65,57 @@ class InMemoryQdrantClient:
     def upsert(self, collection_name: str, points: list):
         store = self.collections.setdefault(collection_name, {})
         for p in points:
-            vec = p.vector["dense"] if isinstance(p.vector, dict) else p.vector
+            if isinstance(p.vector, dict):
+                vec = p.vector["dense"]
+                sparse = p.vector.get("sparse")
+            else:
+                vec = p.vector
+                sparse = None
             store[str(p.id)] = {
                 "id": str(p.id),
                 "vector": np.asarray(vec, dtype=np.float32),
+                "sparse": sparse,
                 "payload": dict(p.payload or {}),
             }
+
+    @staticmethod
+    def _matches_qdrant_filter(payload: dict, query_filter) -> bool:
+        if query_filter is None or not getattr(query_filter, "must", None):
+            return True
+        for cond in query_filter.must:
+            val = payload.get(cond.key)
+            if getattr(cond, "match", None) is not None:
+                m = cond.match
+                if hasattr(m, "any") and m.any is not None:
+                    if isinstance(val, list):
+                        if not (set(val) & set(m.any)):
+                            return False
+                    elif val not in m.any:
+                        return False
+                elif hasattr(m, "value"):
+                    if isinstance(val, list):
+                        if m.value not in val:
+                            return False
+                    elif val != m.value:
+                        return False
+            if getattr(cond, "range", None) is not None:
+                r = cond.range
+                if r.gte is not None and (val is None or val < r.gte):
+                    return False
+                if r.lte is not None and (val is None or val > r.lte):
+                    return False
+        return True
+
+    def delete(self, collection_name: str, points_selector):
+        store = self.collections.get(collection_name, {})
+        q_filter = getattr(points_selector, "filter", None)
+        if q_filter is not None:
+            to_del = [
+                pid for pid, entry in store.items()
+                if self._matches_qdrant_filter(entry["payload"], q_filter)
+            ]
+            for pid in to_del:
+                del store[pid]
 
     def query_points(
         self,
@@ -87,6 +132,8 @@ class InMemoryQdrantClient:
 
         scored = []
         for entry in store.values():
+            if not self._matches_qdrant_filter(entry["payload"], query_filter):
+                continue
             v = entry["vector"]
             v_norm = np.linalg.norm(v) or 1.0
             score = float(np.dot(q_vec, v) / (q_norm * v_norm))
@@ -153,6 +200,9 @@ class InMemoryMinioClient:
                 pass
 
         return _Obj()
+
+    def remove_object(self, bucket_name: str, object_name: str):
+        self.buckets.get(bucket_name, {}).pop(object_name, None)
 
 
 @pytest.fixture

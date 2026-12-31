@@ -1,49 +1,52 @@
 # Enterprise RAG Pipeline
 
-A document question-answering system built with FastAPI, Qdrant, MinIO, and Streamlit. Upload PDF, DOCX, TXT, or Markdown documents, index them with hybrid dense + BM25 retrieval, and ask questions with grounded citations and optional LLM-based faithfulness verification.
+Document question-answering over PDF, DOCX, TXT, and Markdown files using FastAPI, Qdrant, MinIO, and Streamlit.
 
-## What It Does
+The pipeline starts from a plain retrieval loop and adds each layer only where the previous one breaks:
 
-1. **Upload & Extract (`src/document_processor.py`):** Ingests PDF (PyMuPDF), DOCX (python-docx paragraphs and tables), TXT, and Markdown files stored in MinIO.
-2. **Chunk (`src/chunker.py`):** Splits extracted pages into token-bounded chunks with overlap and metadata using `SemanticChunker` (`semchunk`).
-3. **Hybrid Retrieval (`src/embedding_engine.py`, `src/retriever.py`):** Combines dense semantic search (`BAAI/bge-small-en-v1.5`, 384-dim via Qdrant) with lexical BM25 sparse retrieval (`rank-bm25` `BM25Okapi`) merged via weighted Reciprocal Rank Fusion (RRF).
-4. **Grounded Generation & Verification (`src/llm_service.py`):** `RAGService` generates answers with `[Source N]` citations using OpenAI, Azure OpenAI, or local Ollama, and runs an optional faithfulness verification pass (`verify=True`) returning a `faithfulness_score` (`0.0–1.0`) and `verified` flag.
+1. **Extraction (`src/document_processor.py`):** Plain text extraction drops tables. `PDFProcessor` (PyMuPDF) and `DOCXProcessor` (python-docx) extract tables as Markdown and append them to the page text so tabular figures and codes stay searchable.
+2. **Chunking (`src/chunker.py`):** Whole pages dilute vector similarity. `SemanticChunker` (`semchunk`) splits pages into bounded chunks with overlap and attaches headers, page numbers, and deterministic chunk IDs.
+3. **Hybrid Retrieval (`src/embedding_engine.py`, `src/retriever.py`):** Dense vectors (`BAAI/bge-small-en-v1.5`, 384-dim) handle paraphrasing but miss exact IDs, codes, and policy numbers. `HybridRetriever` combines dense Qdrant search with BM25 (`rank-bm25`, RLock-protected) via weighted Reciprocal Rank Fusion (RRF), and writes sparse vectors into Qdrant so server-side Qdrant RRF (`native_hybrid_search`) is available without holding the corpus in Python memory.
+4. **Access Control & Lifecycle (`src/api/main.py`, `src/retriever.py`):** Filtering documents after generation still leaks data into the prompt. `tenant_id` and `roles` are enforced as Qdrant and BM25 filters before retrieval. Re-processing a `file_id` clears old chunks first, and `DELETE /documents/{file_id}` removes chunks and raw storage objects together. Blocking I/O runs off the FastAPI event loop via `asyncio.to_thread`.
+5. **Grounded Generation, Verification & Abstention (`src/llm_service.py`):** Retrieved chunks are untrusted text. `RAGService` wraps each chunk in `<document>` tags with explicit rules to ignore instructions inside source text, tracks real token usage, supports a separate `verifier_backend` to avoid self-grading, and abstains when `min_faithfulness` is set and the verification score falls below it.
 
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────┐
-│            Streamlit UI (:8501)              │
-│   Chat · Documents · Live Pipeline Metrics   │
-└──────────────────────────────────────────────┘
-                       │
-                       ▼
-┌──────────────────────────────────────────────┐
-│           FastAPI Backend (:8000)            │
-│  /upload /process /search /query /metrics    │
-└──────────────────────────────────────────────┘
-        │              │              │
-        ▼              ▼              ▼
-┌─────────────┐ ┌─────────────┐ ┌─────────────┐
-│   Qdrant    │ │  OpenAI /   │ │    MinIO    │
-│  (dense +   │ │   Ollama    │ │   (raw      │
-│  BM25 RRF)  │ │ (RAGService)│ │  documents) │
-└─────────────┘ └─────────────┘ └─────────────┘
+┌──────────────────────────────────────────────────────────┐
+│                  Streamlit UI (:8501)                    │
+│        Chat · Documents · Live Pipeline Metrics          │
+└──────────────────────────────────────────────────────────┘
+                             │
+                             ▼
+┌──────────────────────────────────────────────────────────┐
+│                 FastAPI Backend (:8000)                  │
+│  /upload · /process · /documents (DELETE) · /search ·    │
+│  /query (ACL + citations + verify/abstain) · /metrics    │
+└──────────────────────────────────────────────────────────┘
+          │                  │                  │
+          ▼                  ▼                  ▼
+┌──────────────────┐ ┌──────────────┐ ┌──────────────────┐
+│      Qdrant      │ │ OpenAI/Azure │ │      MinIO       │
+│ dense + sparse + │ │   / Ollama   │ │  raw documents   │
+│  ACL filters +   │ │ (RAGService) │ │                  │
+│    BM25 RRF      │ │              │ │                  │
+└──────────────────┘ └──────────────┘ └──────────────────┘
 ```
 
 ## Tech Stack
 
 | Component | Technology |
-|-----------|------------|
-| Backend | FastAPI + Pydantic v2 |
+|---|---|
+| Backend | FastAPI + Pydantic v2 (`asyncio.to_thread` for sync I/O) |
 | Frontend | Streamlit |
 | Dense Embeddings | `sentence-transformers` (`BAAI/bge-small-en-v1.5`, 384-dim) |
-| Sparse Retrieval | `rank-bm25` (`BM25Okapi`) + Weighted RRF |
-| Vector Store | Qdrant |
-| Document Parsing | PyMuPDF (`fitz`), `python-docx` |
+| Sparse Retrieval | Qdrant sparse vectors + `rank-bm25` (`BM25Okapi`) + Weighted RRF |
+| Vector Store | Qdrant (`v1.12.0`) |
+| Document Parsing | PyMuPDF (`fitz`, text + Markdown tables), `python-docx` |
 | Chunking | `semchunk` (`SemanticChunker`) |
-| LLM Service | `RAGService` (OpenAI, Azure OpenAI, or Ollama) |
-| Optional Reranker | Cohere (`src/reranker.py`, enabled when `COHERE_API_KEY` is set) |
+| LLM Service | `RAGService` (OpenAI `gpt-4o-mini`, Azure OpenAI, or Ollama `llama3.2:3b`) |
+| Optional Reranker | Cohere / Jina (`src/reranker.py`, mapped by candidate index) |
 | Object Storage | MinIO |
 
 ## Quick Start
@@ -59,33 +62,33 @@ cp .env.example .env
 
 ### 2. Configure an LLM provider
 
-Edit `.env` and add your OpenAI API key:
+Edit `.env` for OpenAI:
 
 ```env
 LLM_PROVIDER=openai
-LLM_MODEL=gpt-3.5-turbo
+LLM_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-your-key-here
 ```
 
-Or use local Ollama (free, slower on CPU):
+Or run locally with Ollama:
 
 ```env
 LLM_PROVIDER=ollama
-LLM_MODEL=llama3.2:1b
+LLM_MODEL=llama3.2:3b
 ```
 
 ```bash
 docker compose --profile local-llm up -d
-docker exec -it $(docker ps -qf "name=ollama") ollama pull llama3.2:1b
+docker exec -it $(docker ps -qf "name=ollama") ollama pull llama3.2:3b
 ```
 
-### 3. Start the services
+### 3. Start services
 
 ```bash
 docker compose up -d
 ```
 
-Open **http://localhost:8501** (Streamlit UI) or **http://localhost:8000/docs** (FastAPI interactive docs).
+Open **http://localhost:8501** (Streamlit UI) or **http://localhost:8000/docs** (FastAPI docs).
 
 ### 4. Try with the included sample handbook
 
@@ -101,21 +104,24 @@ Open **http://localhost:8501** (Streamlit UI) or **http://localhost:8000/docs** 
 
 ```
 ├── src/
-│   ├── api/main.py            # FastAPI backend & endpoints
-│   ├── document_processor.py  # PDF, DOCX, TXT, MD extraction
-│   ├── chunker.py             # SemanticChunker & chunking strategies
+│   ├── api/main.py            # FastAPI backend, ACL filters, async offload, delete
+│   ├── document_processor.py  # PDF (text + tables), DOCX, TXT, MD extraction
+│   ├── chunker.py             # SemanticChunker and chunking strategies
 │   ├── embedding_engine.py    # HybridEmbedder (BGE-small + SparseVectorizer)
-│   ├── retriever.py           # HybridRetriever (Qdrant dense + BM25Okapi + RRF)
-│   ├── llm_service.py         # RAGService (citations + faithfulness verification)
+│   ├── retriever.py           # HybridRetriever (Qdrant dense/sparse, BM25, RRF, ACLs)
+│   ├── llm_service.py         # RAGService (XML boundaries, citations, verify/abstain)
 │   ├── reranker.py            # Optional Cohere / Jina two-stage rerankers
-│   └── evaluation/            # RAGAS evaluation and A/B testing scripts
+│   └── evaluation/
+│       ├── ir_eval.py         # Deterministic IR benchmark (Recall@k, MRR@5, nDCG@5)
+│       ├── ragas_eval.py      # LLM-judged RAGAS evaluation runner
+│       └── ab_test.py         # Baseline vs reranking A/B script
 ├── ui/app.py                  # Streamlit web interface
 ├── scripts/
 │   ├── setup.sh               # Docker setup helper
 │   └── initialize_qdrant.py   # Qdrant collection initializer (384-dim)
-├── tests/                     # Automated unit and FastAPI tests
+├── tests/                     # Unit, API, ACL, and evaluation tests
 ├── sample_data/               # Sample handbook document
-├── .github/workflows/ci.yml   # GitHub Actions pytest CI
+├── EVALUATION.md              # Verified IR numbers and open generation benchmarks
 ├── docker-compose.yml
 ├── requirements.txt
 └── LICENSE
@@ -127,34 +133,47 @@ Open **http://localhost:8501** (Streamlit UI) or **http://localhost:8000/docs** 
 # Health check
 curl http://localhost:8000/health
 
-# Upload a document (PDF, DOCX, TXT, or MD)
-curl -X POST http://localhost:8000/upload -F "file=@sample_data/company_handbook.txt"
+# Upload a document with optional tenant and role ACLs
+curl -X POST http://localhost:8000/upload \
+  -F "file=@sample_data/company_handbook.txt" \
+  -F "tenant_id=acme" \
+  -F "allowed_roles=hr,all_staff"
 
-# Extract, chunk, embed, and index (use file_id returned by /upload)
+# Extract, chunk, embed, and index (idempotent on re-run)
 curl -X POST http://localhost:8000/process/{file_id}
 
-# Search (mode: "hybrid", "dense", or "sparse")
+# Search with retrieval-time ACL filtering (mode: "hybrid", "dense", or "sparse")
 curl -X POST http://localhost:8000/search \
   -H "Content-Type: application/json" \
-  -d '{"query": "annual leave policy", "top_k": 5, "mode": "hybrid"}'
+  -d '{"query": "annual leave policy", "top_k": 5, "mode": "hybrid", "tenant_id": "acme", "roles": ["all_staff"]}'
 
-# RAG Query with citations and faithfulness verification
+# RAG Query with citations, verification, and strict abstention threshold
 curl -X POST http://localhost:8000/query \
   -H "Content-Type: application/json" \
-  -d '{"query": "What is the annual leave policy?", "top_k": 5, "verify": true}'
+  -d '{"query": "What is the annual leave policy?", "top_k": 5, "verify": true, "min_faithfulness": 0.6, "tenant_id": "acme", "roles": ["all_staff"]}'
+
+# Delete a document's chunks and raw file
+curl -X DELETE http://localhost:8000/documents/{file_id}
 
 # Live pipeline metrics
 curl http://localhost:8000/metrics
 ```
 
-## Running Tests
+## Evaluation & Tests
+
+Run offline unit and API tests (42 tests covering PDF table extraction, DOCX/TXT parsing, chunking, BM25 + RRF, retrieval-time tenant/role isolation, document deletion, abstention, and FastAPI validation):
 
 ```bash
-pip install -r requirements.txt
 pytest tests/ -v -m "not slow"
 ```
 
-Fast unit and API tests (document extraction for PDF/DOCX/TXT, chunking, sparse vectorization, BM25 + dense RRF retrieval, `RAGService` verification/citations, and FastAPI endpoints) run offline without external Qdrant, MinIO, or LLM keys. Slow tests that download the `BAAI/bge-small-en-v1.5` model are marked `@pytest.mark.slow`.
+Run the deterministic retrieval benchmark against `tests/evaluation/test_cases.json` (no API key required):
+
+```bash
+python -m src.evaluation.ir_eval --output tests/evaluation/ir_results.json
+```
+
+See [EVALUATION.md](EVALUATION.md) for measured numbers and known limits.
 
 ## License
 

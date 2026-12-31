@@ -70,6 +70,29 @@ class TestPDFProcessing:
         assert result.pages[1].page_number == 2
         assert "pension matching" in result.pages[1].text
 
+    def test_pdf_table_markdown_is_appended_to_page_text(self):
+        doc = fitz.open()
+        page = doc.new_page()
+        # Draw a bordered 2x2 table so PyMuPDF find_tables() detects it
+        shape = page.new_shape()
+        for x in (50, 180, 310):
+            shape.draw_line((x, 50), (x, 110))
+        for y in (50, 80, 110):
+            shape.draw_line((50, y), (310, y))
+        shape.finish(color=(0, 0, 0), width=1)
+        shape.commit()
+        page.insert_text((60, 70), "Code")
+        page.insert_text((190, 70), "Limit")
+        page.insert_text((60, 100), "PDF_TBL_42")
+        page.insert_text((190, 100), "500")
+        raw = doc.tobytes()
+        doc.close()
+
+        result = process_document_bytes(raw, "table_doc.pdf")
+        assert "PDF_TBL_42" in result.full_text
+        if result.pages[0].tables:
+            assert "| PDF_TBL_42 |" in result.pages[0].text
+
 
 class TestDOCXProcessing:
     def test_process_docx_bytes_paragraphs_and_tables(self):

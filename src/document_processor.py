@@ -192,11 +192,16 @@ class PDFProcessor(DocumentProcessor):
         )
 
     def _process_page(self, page, page_number: int) -> PageContent:
-        text = page.get_text("text") or ""
+        text = (page.get_text("text") or "").strip()
         tables = self._extract_tables(page, page_number)
+        if tables:
+            table_blocks = [t.to_markdown() for t in tables if t.to_markdown()]
+            if table_blocks:
+                parts = [p for p in [text, *table_blocks] if p]
+                text = "\n\n".join(parts)
         return PageContent(
             page_number=page_number,
-            text=text.strip(),
+            text=text,
             tables=tables,
         )
 

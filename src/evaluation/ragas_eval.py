@@ -92,14 +92,16 @@ class RAGASEvaluator:
         use_reranking: bool = False,
         reranker=None,
         llm_provider: str = "openai",
-        llm_model: str = "gpt-3.5-turbo",
+        llm_model: str = "gpt-4o-mini",
         top_k: int = 5,
+        allow_heuristic: bool = False,
     ):
         self.use_reranking = use_reranking
         self.reranker = reranker
         self.top_k = top_k
         self.llm_provider = llm_provider
         self.llm_model = llm_model
+        self.allow_heuristic = allow_heuristic
 
         # Initialize pipeline components if not provided
         if retriever is None:
@@ -147,19 +149,40 @@ class RAGASEvaluator:
                 for r in search_response.results
             ]
 
-            # Stage 1.5: Rerank (if enabled)
+            # Stage 1.5: Rerank (if enabled), preserving original metadata and scores
             if self.use_reranking and self.reranker and contexts:
-                rerank_result = self.reranker.rerank(
-                    query=question,
-                    documents=contexts,
-                    top_k=self.top_k,
-                )
-                contexts = rerank_result
-                # Rebuild sources with reranked order
-                sources = [
-                    {"text": text, "score": 1.0 - (i * 0.1), "metadata": {}}
-                    for i, text in enumerate(contexts)
-                ]
+                if hasattr(self.reranker, "rerank_with_scores"):
+                    reranked = self.reranker.rerank_with_scores(
+                        query=question,
+                        documents=contexts,
+                        top_k=self.top_k,
+                    )
+                    sources = [
+                        {
+                            "text": sources[item.index]["text"],
+                            "score": item.relevance_score,
+                            "metadata": dict(sources[item.index]["metadata"]),
+                        }
+                        for item in reranked
+                        if 0 <= item.index < len(sources)
+                    ]
+                    contexts = [s["text"] for s in sources]
+                else:
+                    rerank_result = self.reranker.rerank(
+                        query=question,
+                        documents=contexts,
+                        top_k=self.top_k,
+                    )
+                    reordered = []
+                    used_idx: set[int] = set()
+                    for text in rerank_result:
+                        for idx, src in enumerate(sources):
+                            if idx not in used_idx and src["text"] == text:
+                                used_idx.add(idx)
+                                reordered.append(src)
+                                break
+                    sources = reordered
+                    contexts = [s["text"] for s in sources]
 
             # Stage 2: Generate
             gen_start = time.time()
@@ -202,13 +225,19 @@ class RAGASEvaluator:
         """
         Compute RAGAS metrics for all results.
 
-        Uses the ragas library for standardized evaluation.
-        Falls back to heuristic scoring if ragas is unavailable.
+        Raises ImportError if ``ragas`` is not installed unless ``allow_heuristic=True``
+        is explicitly set (avoids silently reporting word-overlap numbers as RAGAS).
         """
         try:
             return self._compute_ragas_native(results)
         except ImportError:
-            logger.warning("ragas library not installed, using heuristic scoring")
+            if not self.allow_heuristic:
+                raise ImportError(
+                    "ragas is not installed. Install ragas for LLM-judged metrics, "
+                    "run src.evaluation.ir_eval for deterministic retrieval metrics, "
+                    "or pass allow_heuristic=True explicitly."
+                )
+            logger.warning("ragas library not installed, using explicit heuristic fallback")
             return self._compute_heuristic_scores(results)
 
     def _compute_ragas_native(self, results: list[EvalResult]) -> list[EvalResult]:
@@ -521,8 +550,13 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--model",
-        default="gpt-3.5-turbo",
+        default="gpt-4o-mini",
         help="LLM model name",
+    )
+    parser.add_argument(
+        "--allow-heuristic",
+        action="store_true",
+        help="Allow word-overlap fallback if ragas is not installed",
     )
     parser.add_argument(
         "--top-k",
@@ -543,6 +577,7 @@ if __name__ == "__main__":
         llm_model=args.model,
         top_k=args.top_k,
         use_reranking=args.reranking,
+        allow_heuristic=args.allow_heuristic,
     )
 
     report = evaluator.run_evaluation(

@@ -16,6 +16,7 @@ Endpoints:
 - POST /evaluate            Run RAGAS evaluation suite
 """
 
+import asyncio
 import hashlib
 import os
 import sys
@@ -25,11 +26,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from io import BytesIO
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 import structlog
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -40,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from chunker import ChunkingStrategy, SemanticChunker
 from document_processor import process_document_bytes
-from retriever import SearchMode
+from retriever import HybridRetriever, SearchMode
 
 logger = structlog.get_logger(__name__)
 
@@ -67,9 +68,12 @@ class Settings(BaseSettings):
 
     # LLM
     llm_provider: str = "openai"
-    llm_model: str = "gpt-3.5-turbo"
+    llm_model: str = "gpt-4o-mini"
     openai_api_key: str = ""
     ollama_host: str = "http://localhost:11434"
+
+    # Security / CORS
+    cors_origins: str = "http://localhost:8501,http://localhost:3000"
 
     # Embeddings & Chunking
     embedding_model: str = "BAAI/bge-small-en-v1.5"
@@ -126,6 +130,18 @@ class SearchRequest(BaseModel):
         default="hybrid",
         description="Search mode: hybrid (dense + BM25 RRF), dense, or sparse (BM25)",
     )
+    filters: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional metadata filters enforced at retrieval time",
+    )
+    tenant_id: str | None = Field(
+        default=None,
+        description="Optional tenant scope enforced at retrieval time",
+    )
+    roles: list[str] | None = Field(
+        default=None,
+        description="Optional caller roles matched against chunk allowed_roles at retrieval time",
+    )
 
 
 class SearchResult(BaseModel):
@@ -160,10 +176,19 @@ class QueryRequest(BaseModel):
         default=True,
         description="Verify generated answer faithfulness against retrieved context",
     )
+    min_faithfulness: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="If set and verification score falls below this threshold, abstain instead of returning an ungrounded answer",
+    )
     use_reranking: bool = Field(
         default=False,
         description="Enable two-stage retrieval with Cohere reranking (requires COHERE_API_KEY)",
     )
+    filters: dict[str, Any] | None = Field(default=None)
+    tenant_id: str | None = Field(default=None)
+    roles: list[str] | None = Field(default=None)
 
 
 class Citation(BaseModel):
@@ -181,9 +206,17 @@ class QueryResponse(BaseModel):
     model: str
     faithfulness_score: float | None = None
     verified: bool = False
+    abstained: bool = False
     search_time_ms: float
     generation_time_ms: float
     total_time_ms: float
+
+
+class DeleteDocumentResponse(BaseModel):
+    file_id: str
+    chunks_removed: int
+    objects_removed: int
+    status: str
 
 
 class UploadResponse(BaseModel):
@@ -254,6 +287,7 @@ class MetricsTracker:
 
 metrics_tracker = MetricsTracker()
 _feedback_store: list[dict] = []
+_document_acl_store: dict[str, dict[str, Any]] = {}
 
 
 # ============================================
@@ -395,13 +429,16 @@ async def search_with_retry(
     top_k: int,
     collection: str,
     mode: SearchMode = SearchMode.HYBRID,
+    filters: dict | None = None,
 ):
-    """Execute retrieval with automatic retry on transient failure."""
-    return retriever.search(
+    """Execute blocking retrieval off the event loop with automatic retry."""
+    return await asyncio.to_thread(
+        retriever.search,
         query=query,
         top_k=top_k,
         mode=mode,
         collection=collection,
+        filters=filters,
     )
 
 
@@ -416,14 +453,18 @@ async def generate_with_retry(
     sources: list,
     temperature: float,
     verify: bool = True,
+    min_faithfulness: float | None = None,
 ):
     """Generate answer (with optional faithfulness verification) with retry."""
-    return await rag_service.agenerate(
-        query=query,
-        sources=sources,
-        temperature=temperature,
-        verify=verify,
-    )
+    kwargs: dict[str, Any] = {
+        "query": query,
+        "sources": sources,
+        "temperature": temperature,
+        "verify": verify,
+    }
+    if min_faithfulness is not None:
+        kwargs["min_faithfulness"] = min_faithfulness
+    return await rag_service.agenerate(**kwargs)
 
 
 # ============================================
@@ -447,11 +488,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_cors_origins = [
+    origin.strip()
+    for origin in get_settings().cors_origins.split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
@@ -516,6 +563,11 @@ async def search(
     start = time.time()
     collection = request.collection or settings.qdrant_collection
     mode = SearchMode(request.mode)
+    acl_filters = HybridRetriever.build_acl_filters(
+        filters=request.filters,
+        tenant_id=request.tenant_id,
+        roles=request.roles,
+    )
 
     response = await search_with_retry(
         retriever,
@@ -523,6 +575,7 @@ async def search(
         request.top_k,
         collection,
         mode=mode,
+        filters=acl_filters,
     )
 
     results = [_to_api_search_result(r) for r in response.results]
@@ -558,8 +611,13 @@ async def query(
     collection = request.collection or settings.qdrant_collection
     mode = SearchMode(request.mode)
 
-    # Step 1: Retrieve
+    # Step 1: Retrieve (with retrieval-time metadata & ACL filters)
     search_start = time.time()
+    acl_filters = HybridRetriever.build_acl_filters(
+        filters=request.filters,
+        tenant_id=request.tenant_id,
+        roles=request.roles,
+    )
     fetch_k = (
         request.top_k * 4
         if (request.use_reranking and services.reranker)
@@ -571,23 +629,43 @@ async def query(
         fetch_k,
         collection,
         mode=mode,
+        filters=acl_filters,
     )
     search_time = (time.time() - search_start) * 1000
 
     candidate_results = list(search_response.results)
 
-    # Step 1.5: Optional reranking
+    # Step 1.5: Optional reranking (map by index, never by text string)
     if request.use_reranking and services.reranker and candidate_results:
         try:
-            reranked_texts = services.reranker.rerank(
-                query=request.query,
-                documents=[r.text for r in candidate_results],
-                top_k=request.top_k,
-            )
-            text_to_result = {r.text: r for r in candidate_results}
-            selected_results = [
-                text_to_result[t] for t in reranked_texts if t in text_to_result
-            ]
+            docs_text = [r.text for r in candidate_results]
+            if hasattr(services.reranker, "rerank_with_scores"):
+                reranked = await asyncio.to_thread(
+                    services.reranker.rerank_with_scores,
+                    query=request.query,
+                    documents=docs_text,
+                    top_k=request.top_k,
+                )
+                selected_results = [
+                    candidate_results[item.index]
+                    for item in reranked
+                    if 0 <= item.index < len(candidate_results)
+                ]
+            else:
+                reranked_texts = await asyncio.to_thread(
+                    services.reranker.rerank,
+                    query=request.query,
+                    documents=docs_text,
+                    top_k=request.top_k,
+                )
+                selected_results = []
+                used_indices: set[int] = set()
+                for text in reranked_texts:
+                    for idx, cand in enumerate(candidate_results):
+                        if idx not in used_indices and cand.text == text:
+                            used_indices.add(idx)
+                            selected_results.append(cand)
+                            break
         except Exception as exc:
             logger.warning("Reranking failed, using original order", error=str(exc))
             selected_results = candidate_results[: request.top_k]
@@ -607,6 +685,7 @@ async def query(
         sources,
         request.temperature,
         verify=request.verify,
+        min_faithfulness=request.min_faithfulness,
     )
     gen_time = (time.time() - gen_start) * 1000
 
@@ -635,6 +714,7 @@ async def query(
         model=llm_response.model,
         faithfulness_score=llm_response.faithfulness_score,
         verified=llm_response.verified,
+        abstained=getattr(llm_response, "abstained", False),
         search_time_ms=search_time,
         generation_time_ms=gen_time,
         total_time_ms=total_time_ms,
@@ -648,6 +728,8 @@ async def query(
 @app.post("/upload", response_model=UploadResponse)
 async def upload(
     file: Annotated[UploadFile, File(description="Document to upload")],
+    tenant_id: Annotated[str | None, Form()] = None,
+    allowed_roles: Annotated[str | None, Form()] = None,
     minio=Depends(get_minio),
     settings: Settings = Depends(get_settings),
 ):
@@ -664,12 +746,23 @@ async def upload(
     object_name = f"{file_id}_{file.filename}"
     content = await file.read()
 
-    minio.put_object(
+    await asyncio.to_thread(
+        minio.put_object,
         settings.minio_bucket_raw,
         object_name,
         BytesIO(content),
         len(content),
     )
+
+    acl: dict[str, Any] = {}
+    if tenant_id:
+        acl["tenant_id"] = tenant_id
+    if allowed_roles:
+        parsed_roles = [r.strip() for r in allowed_roles.split(",") if r.strip()]
+        if parsed_roles:
+            acl["allowed_roles"] = parsed_roles
+    if acl:
+        _document_acl_store[file_id] = acl
 
     logger.info("File uploaded", file_id=file_id, filename=file.filename, size=len(content))
 
@@ -682,8 +775,17 @@ async def upload(
 
 
 # ============================================
-# Process Endpoint
+# Process & Delete Document Endpoints
 # ============================================
+
+def _fetch_minio_object(minio, bucket: str, object_name: str) -> bytes:
+    response = minio.get_object(bucket, object_name)
+    try:
+        return response.read()
+    finally:
+        response.close()
+        response.release_conn()
+
 
 @app.post("/process/{file_id}", response_model=ProcessResponse)
 async def process(
@@ -695,15 +797,15 @@ async def process(
 ):
     """
     Process an uploaded document (PDF, DOCX, TXT, MD):
-    1. Download raw file bytes from MinIO
-    2. Extract structured page text via ``document_processor.process_document_bytes``
+    1. Download raw file bytes from MinIO (off the event loop)
+    2. Extract structured page text + tables via ``document_processor.process_document_bytes``
     3. Split pages into chunks via ``SemanticChunker``
-    4. Embed chunks and upsert dense vectors into Qdrant
-    5. Index chunks into the retriever's BM25 sparse index
+    4. Remove prior chunks for this ``file_id`` (idempotent re-indexing)
+    5. Embed dense + sparse vectors and upsert into Qdrant + BM25
     """
-    from qdrant_client.models import PointStruct
-
-    objects = list(minio.list_objects(settings.minio_bucket_raw, prefix=file_id))
+    objects = await asyncio.to_thread(
+        lambda: list(minio.list_objects(settings.minio_bucket_raw, prefix=file_id))
+    )
     if not objects:
         raise DocumentNotFound(file_id)
 
@@ -712,86 +814,110 @@ async def process(
 
     logger.info("Processing document", file_id=file_id, filename=filename)
 
-    response = minio.get_object(settings.minio_bucket_raw, obj.object_name)
-    try:
-        content = response.read()
-    finally:
-        response.close()
-        response.release_conn()
+    content = await asyncio.to_thread(
+        _fetch_minio_object, minio, settings.minio_bucket_raw, obj.object_name
+    )
 
     try:
-        processed_doc = process_document_bytes(content, filename)
+        processed_doc = await asyncio.to_thread(process_document_bytes, content, filename)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     if not processed_doc.pages or not processed_doc.full_text.strip():
         raise HTTPException(status_code=400, detail="No text extracted from document")
 
-    # Chunk each page using SemanticChunker
-    chunk_records: list[dict] = []
-    for page in processed_doc.pages:
-        page_chunks = chunker.chunk(
-            page.text,
-            source_file=filename,
-            page_number=page.page_number,
-        )
-        for chunk in page_chunks:
-            chunk_records.append({
-                "text": chunk.text,
-                "source_file": filename,
-                "page_number": chunk.metadata.page_number,
-                "semantic_type": chunk.metadata.semantic_type,
-                "importance_score": chunk.metadata.importance_score,
-                "token_count": chunk.metadata.token_count,
-                "headers": chunk.metadata.headers,
-                "file_id": file_id,
-            })
+    doc_acl = _document_acl_store.get(file_id, {})
+    content_hash = hashlib.sha256(content).hexdigest()[:16]
 
+    def _build_chunks() -> list[dict]:
+        records: list[dict] = []
+        for page in processed_doc.pages:
+            page_chunks = chunker.chunk(
+                page.text,
+                source_file=filename,
+                page_number=page.page_number,
+            )
+            for idx, chunk in enumerate(page_chunks):
+                metadata = {
+                    "source_file": filename,
+                    "page_number": chunk.metadata.page_number,
+                    "semantic_type": chunk.metadata.semantic_type,
+                    "importance_score": chunk.metadata.importance_score,
+                    "token_count": chunk.metadata.token_count,
+                    "headers": chunk.metadata.headers,
+                    "file_id": file_id,
+                    "content_hash": content_hash,
+                    **doc_acl,
+                }
+                point_id = hashlib.md5(f"{file_id}_{len(records)}_{idx}".encode("utf-8")).hexdigest()
+                records.append({
+                    "id": point_id,
+                    "text": chunk.text,
+                    "metadata": metadata,
+                })
+        return records
+
+    chunk_records = await asyncio.to_thread(_build_chunks)
     if not chunk_records:
         raise HTTPException(status_code=400, detail="No chunks created")
 
-    # Ensure Qdrant collection exists before upsert
-    if hasattr(retriever, "ensure_collection"):
-        retriever.ensure_collection(settings.qdrant_collection)
-
-    # Embed chunks
-    texts = [c["text"] for c in chunk_records]
-    embeddings = list(retriever.embedder.embed_batch(texts, show_progress=False))
-
-    # Build Qdrant points and BM25 documents
-    points = []
-    bm25_docs = []
-    for idx, (record, emb) in enumerate(zip(chunk_records, embeddings)):
-        point_id = hashlib.md5(f"{file_id}_{idx}".encode("utf-8")).hexdigest()
-        payload = dict(record)
-        points.append(
-            PointStruct(
-                id=point_id,
-                vector={"dense": emb.dense.to_list()},
-                payload=payload,
-            )
+    # Idempotent re-index: remove any previous chunks for this file_id first
+    if hasattr(retriever, "delete_document"):
+        await asyncio.to_thread(
+            retriever.delete_document, file_id, settings.qdrant_collection
         )
-        bm25_docs.append({
-            "id": point_id,
-            "text": record["text"],
-            "metadata": payload,
-        })
 
-    retriever.client.upsert(
-        collection_name=settings.qdrant_collection,
-        points=points,
+    await asyncio.to_thread(
+        retriever.upsert_documents,
+        chunk_records,
+        collection=settings.qdrant_collection,
     )
 
-    if hasattr(retriever, "index_bm25_documents"):
-        retriever.index_bm25_documents(bm25_docs, collection=settings.qdrant_collection)
-
-    logger.info("Document indexed", file_id=file_id, filename=filename, chunks=len(points))
+    logger.info("Document indexed", file_id=file_id, filename=filename, chunks=len(chunk_records))
 
     return ProcessResponse(
         file_id=file_id,
         filename=filename,
-        chunks_created=len(points),
+        chunks_created=len(chunk_records),
         status="processed",
+    )
+
+
+@app.delete("/documents/{file_id}", response_model=DeleteDocumentResponse)
+async def delete_document(
+    file_id: str,
+    minio=Depends(get_minio),
+    retriever=Depends(get_retriever),
+    settings: Settings = Depends(get_settings),
+):
+    """Remove all indexed chunks (Qdrant + BM25) and raw MinIO objects for a document."""
+    objects = await asyncio.to_thread(
+        lambda: list(minio.list_objects(settings.minio_bucket_raw, prefix=file_id))
+    )
+    chunks_removed = 0
+    if hasattr(retriever, "delete_document"):
+        chunks_removed = await asyncio.to_thread(
+            retriever.delete_document, file_id, settings.qdrant_collection
+        )
+
+    objects_removed = 0
+    for obj in objects:
+        if hasattr(minio, "remove_object"):
+            await asyncio.to_thread(
+                minio.remove_object, settings.minio_bucket_raw, obj.object_name
+            )
+            objects_removed += 1
+
+    _document_acl_store.pop(file_id, None)
+
+    if chunks_removed == 0 and objects_removed == 0:
+        raise DocumentNotFound(file_id)
+
+    return DeleteDocumentResponse(
+        file_id=file_id,
+        chunks_removed=chunks_removed,
+        objects_removed=objects_removed,
+        status="deleted",
     )
 
 
